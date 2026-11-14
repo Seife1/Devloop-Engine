@@ -21,10 +21,11 @@ from learnloop.config import Settings
 
 @pytest.fixture
 def test_setup(tmp_path: Path):
-    """Set up test database and repository."""
-    # Create test repo
+    """Set up test database and repository in in-repo mode."""
+    # Create test repo with in-repo .learn directory
     repo = tmp_path / "test_repo"
     repo.mkdir()
+    (repo / ".learn").mkdir(parents=True)
     
     # Create database
     db_path = tmp_path / "test.db"
@@ -247,6 +248,48 @@ def test_error_handling_preserves_good_commits(test_setup):
     # Verify bad file was quarantined
     assert not bad_file.exists()
     assert (queue_dir / "bad_sha.failed").exists()
+
+
+def test_end_to_end_queue_processing_ghost_mode(tmp_path: Path):
+    """Test the complete queue processing workflow in default Ghost Mode (no .learn directory)."""
+    from learnloop.config import get_workspace_storage_dir
+
+    repo = tmp_path / "ghost_repo"
+    repo.mkdir()
+
+    db_path = tmp_path / "ghost_test.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, repo_path TEXT NOT NULL, created_at TEXT NOT NULL)")
+    conn.execute("CREATE TABLE commits (sha TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), message TEXT NOT NULL, files TEXT NOT NULL, committed_at TEXT NOT NULL, origin TEXT DEFAULT 'hook', kind TEXT DEFAULT 'commit', intent_id TEXT, diff_stats TEXT)")
+    conn.execute("CREATE TABLE queue_entries (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), commit_sha TEXT NOT NULL, processed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)")
+    conn.execute("INSERT INTO projects (id, name, repo_path, created_at) VALUES ('ghost-p1', 'ghost-repo', ?, '2024-01-20T10:00:00Z')", (str(repo),))
+    conn.commit()
+
+    settings = Settings(
+        db_path=db_path,
+        abandon_days=14,
+        max_queue_files=200,
+        max_queue_file_bytes=1024 * 1024,
+    )
+
+    commit_sha = "ghost_sha_12345"
+    write_queue_entry(repo, commit_sha, "ghost commit", ["ghost.py"], "2024-01-20T10:00:00Z")
+
+    # In ghost mode, repo has NO .learn directory
+    assert not (repo / ".learn").exists()
+    ghost_queue_dir = get_workspace_storage_dir(repo) / "queue"
+    assert (ghost_queue_dir / f"{commit_sha}.json").exists()
+
+    stats = ingest(conn, settings, "ghost-p1", repo)
+    assert stats["ingested"] == 1
+    assert not (ghost_queue_dir / f"{commit_sha}.json").exists()
+
+    row = conn.execute("SELECT * FROM commits WHERE sha = ?", (commit_sha,)).fetchone()
+    assert row is not None
+    assert row["message"] == "ghost commit"
+    conn.close()
 
 
 if __name__ == "__main__":

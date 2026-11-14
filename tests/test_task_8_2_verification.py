@@ -61,7 +61,8 @@ class TestTask82PostCommitHookScript:
         assert result["files_count"] == 2
 
     def test_hook_writes_json_to_queue(self, tmp_path: Path):
-        """Requirement 6.2: Write JSON to .learn/queue/ directory."""
+        """Requirement 6.2: Write JSON to .learn/queue/ directory in in-repo mode."""
+        (tmp_path / ".learn").mkdir(parents=True)
         # Initialize git repo
         subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
         subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=tmp_path, check=True)
@@ -111,7 +112,8 @@ class TestTask82PostCommitHookScript:
         assert queue_file.suffix == ".json"
 
     def test_hook_idempotency(self, tmp_path: Path):
-        """Requirement 6.3: Verify idempotency - recording same commit twice."""
+        """Requirement 6.3: Verify idempotency - recording same commit twice in in-repo mode."""
+        (tmp_path / ".learn").mkdir(parents=True)
         # Initialize git repo
         subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
         subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=tmp_path, check=True)
@@ -182,7 +184,8 @@ class TestTask82PostCommitHookScript:
         assert elapsed_ms < 5000, f"Hook took {elapsed_ms:.1f}ms, unexpectedly slow"
 
     def test_hook_includes_project_path(self, tmp_path: Path):
-        """Requirement 6.4: Include project path in queue file."""
+        """Requirement 6.4: Include project path in queue file in in-repo mode."""
+        (tmp_path / ".learn").mkdir(parents=True)
         # Initialize git repo
         subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
         subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=tmp_path, check=True)
@@ -222,6 +225,31 @@ class TestTask82PostCommitHookScript:
         assert "git rev-parse --show-toplevel" in hook_script
         
         # This ensures the hook works even when run from subdirectories
+
+    def test_hook_writes_json_to_ghost_queue(self, tmp_path: Path):
+        """Verify commit hook writes to ghost mode storage when no .learn folder exists."""
+        from learnloop.config import get_workspace_storage_dir
+
+        subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=tmp_path, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
+
+        file1 = tmp_path / "test_ghost.txt"
+        file1.write_text("ghost content")
+        subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+        subprocess.run(["git", "commit", "-m", "Ghost Test"], cwd=tmp_path, check=True)
+
+        result = GitIntegrationService.record_commit(tmp_path)
+        assert result["success"] is True
+
+        # Repo itself has no .learn directory
+        assert not (tmp_path / ".learn").exists()
+
+        # Queue file exists in isolated workspace storage
+        queue_file = Path(result["queue_file"])
+        assert queue_file.exists()
+        ghost_queue_dir = get_workspace_storage_dir(tmp_path) / "queue"
+        assert queue_file.parent == ghost_queue_dir
 
     def test_all_requirements_covered(self):
         """Meta-test: Verify all task 8.2 requirements are tested."""

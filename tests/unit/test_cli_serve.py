@@ -11,7 +11,7 @@ def test_cli_serve_subcommand_invokes_cmd_serve():
         with pytest.raises(SystemExit) as exc_info:
             main(["serve"])
         assert exc_info.value.code == 0
-        mock_serve.assert_called_once_with(transport="stdio", host="0.0.0.0", port=8000)
+        mock_serve.assert_called_once_with(transport="stdio", host="127.0.0.1", port=8765)
 
 
 def test_cli_serve_subcommand_with_custom_transport_and_port():
@@ -38,9 +38,8 @@ def test_cmd_serve_emits_interactive_stderr_note_on_tty(capsys):
 
 def test_integrator_emits_explicit_serve_args(tmp_path: Path):
     integrator = LearnLoopIntegrator(project_root=tmp_path)
-    cfg = integrator.get_mcp_config("vscode")
+    cfg = integrator.get_mcp_config("cursor")
     assert "mcpServers" in cfg
     assert "learnloop" in cfg["mcpServers"]
     server_entry = cfg["mcpServers"]["learnloop"]
     assert server_entry["args"] == ["serve"]
-

@@ -7,16 +7,64 @@ from learnloop.services.review_service import REVIEW_PROTOCOL
 from learnloop.services.tour_service import TOUR_PROTOCOL
 
 INTERVIEW_PROTOCOL = """\
-Mock Interview Protocol:
-1. Adopt the interviewer persona matching the learner profile audience (tech-lead, recruiter, classmate).
-2. Ask ONE technical interview question at a time about this project's components, decisions, or trade-offs.
-3. Wait for the learner's own response before following up or evaluating.
-4. Drill deeper with realistic follow-up questions: edge cases, failure modes, scalability, alternatives.
-5. Grade each answer objectively against a clear rubric (0.0 to 1.0).
-6. Record each outcome using manage_reviews(
-   action="record", key=..., question=..., learner_answer=..., score=...
-).
-7. Conclude after 3 to 5 questions with concise, actionable feedback.\
+Mock Technical Interview & Explain-Back Protocol:
+
+Follow this EXACT call order and parameter sequence without trial and error:
+
+Step 1: Select Topic & Review Diff
+- Call manage_reviews(action="due") or manage_knowledge(action="list") to select a knowledge item 'key'.
+- Inspect the git diff and tracked files for that item.
+
+Step 2: Derive Key Points & Fix Attempt (BEFORE Asking)
+- Derive key points from the diff/files (each with 'point' name, 'ref' to a tracked file, and 'evidence' note).
+- Rule (Single Concept): Formulate a single, focused question targeting ONE technical concept. Never ask compound or multi-barrel questions.
+- Call manage_knowledge(
+    action="prompt",
+    key="<item_key>",
+    question="<single concept question>",
+    key_points=[
+      {"point": "<concept requirement 1>", "ref": "<tracked_file_path>", "evidence": "<expected code behavior>"},
+      {"point": "<concept requirement 2>", "ref": "<tracked_file_path>", "evidence": "<expected code behavior>"}
+    ]
+  )
+- This fixes the rubric key points before the learner sees the question and returns an 'attempt_id'.
+
+Step 3: Ask ONE Question & STOP (Answer-First Guardrail)
+- Ask the learner the single question in chat.
+- Crucial: Call NO tools. STOP and WAIT for the learner to type their response in chat.
+- Do NOT answer the question yourself, provide hints, or reveal the rubric points.
+
+Step 4: Record Answer Verbatim
+- When the learner replies, call:
+  manage_knowledge(
+    action="answer",
+    key="<item_key>",
+    attempt_id="<attempt_id>",
+    learner_text="<exact user response text verbatim>",
+    confidence=<1-5 self-rating if provided, or omit>
+  )
+
+Step 5: Grade Each Stored Point Against Code Evidence
+- Evaluate the answer against the EXACT stored key points.
+- Rule (Third-Party System Claims): Claims about third-party systems or external services (e.g. Meta SLAs, AWS guarantees) must be labeled "general knowledge, not from this repo", and must NEVER drive the score. The score must be driven solely by code verified in this repository.
+- Anti-Leniency Rule: Name all points that were incomplete or absent in 'missed_points'. Never grant top quality (4 or 5) for vague answers or superficial summaries.
+- Call manage_knowledge(
+    action="explain",
+    key="<item_key>",
+    attempt_id="<attempt_id>",
+    quality=<0 to 5 SM-2 integer grade>,
+    rubric={
+      "key_points": ["<stored point 1>", "<stored point 2>", ...],
+      "covered_points": ["<stored points learner addressed correctly>"],
+      "missed_points": ["<stored points learner missed or had wrong>"],
+      "evidence_notes": "<code evidence verifying the grade from tracked files (min 15 chars)>",
+      "ref": "<tracked_file_path from item>"
+    }
+  )
+
+Step 6: Finish with Feedback
+- Deliver concise, actionable feedback based strictly on the stored points.
+- The grade response returns 'covered_stored_points' and 'missed_stored_points'; quote these stored points directly. Never invent new criteria after seeing the answer.
 """
 
 
@@ -59,6 +107,26 @@ Verification & Recording Rules:
 
 
 
+def render_interview_prompt(project_id: str = "") -> str:
+    args = f"project_id={project_id!r}" if project_id else ""
+    return (
+        f"Conduct a mock technical interview based on project knowledge items.\n"
+        f"Follow the exact call order below:\n"
+        f"1. Call manage_reviews(action='due', {args}) or manage_knowledge(action='list', {args}) to choose an item.\n"
+        f"2. Derive key points from the diff and call manage_knowledge(action='prompt', key=..., question=..., key_points=[...]) to fix rubric points before asking.\n"
+        f"3. Ask ONE focused question (one concept, no compound questions) in chat, then STOP and WAIT.\n"
+        f"4. Call manage_knowledge(action='answer', key=..., attempt_id=..., learner_text=...) with user's answer verbatim.\n"
+        f"5. Call manage_knowledge(action='explain', key=..., attempt_id=..., quality=..., rubric=...) to grade each stored point.\n"
+        f"6. Provide feedback using the covered/missed stored points returned in the grade response.\n\n"
+        f"{INTERVIEW_PROTOCOL}"
+    )
+
+
+def interview(project_id: str = "") -> str:
+    """Helper returning the interview prompt text."""
+    return render_interview_prompt(project_id=project_id)
+
+
 def register(mcp: FastMCP) -> None:
     @mcp.prompt(name="tour", description="Start an interactive tour of the project from basics to advanced")
     def tour(project_id: str = "") -> str:
@@ -87,13 +155,8 @@ def register(mcp: FastMCP) -> None:
         )
 
     @mcp.prompt(name="interview", description="Mock technical interview based on project knowledge items")
-    def interview(project_id: str = "") -> str:
-        args = f"project_id={project_id!r}" if project_id else ""
-        return (
-            f"Conduct a mock technical interview based on project knowledge items.\n"
-            f"First call manage_knowledge(action='list', {args}) or manage_reviews(action='due', {args}).\n\n"
-            f"{INTERVIEW_PROTOCOL}"
-        )
+    def interview_prompt(project_id: str = "") -> str:
+        return render_interview_prompt(project_id=project_id)
 
     @mcp.prompt(
         name="did-you-know",

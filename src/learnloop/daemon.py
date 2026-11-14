@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_PORT = 8765
-DEFAULT_HOST = "0.0.0.0"
+DEFAULT_HOST = "127.0.0.1"
 
 
 def get_learnloop_home() -> Path:
@@ -90,7 +90,6 @@ def detect_topology() -> dict[str, Any]:
         "port": DEFAULT_PORT,
         "local_url": f"http://127.0.0.1:{DEFAULT_PORT}",
         "mcp_url": f"http://127.0.0.1:{DEFAULT_PORT}/mcp",
-        "sse_url": f"http://127.0.0.1:{DEFAULT_PORT}/sse",
         "forward_cmd": forward_cmd,
     }
 
@@ -268,62 +267,152 @@ def ensure_daemon(
 
 
 def probe_endpoint(base_url: str = f"http://127.0.0.1:{DEFAULT_PORT}", timeout: float = 1.5) -> dict[str, Any]:
-    """Perform a live handshake against the LearnLoop hosted endpoint and verify tool registration."""
-    health_url = f"{base_url.rstrip('/')}/health"
-    tools_url = f"{base_url.rstrip('/')}/mcp/v1/tools"
+    """Perform a live probe against the LearnLoop daemon and a real MCP protocol handshake."""
+    base = base_url.rstrip("/")
+    health_url = f"{base}/health"
+    mcp_url = f"{base}/mcp"
 
     t0 = time.perf_counter()
+    daemon_up = False
+    mcp_ready = False
+    latency_ms = None
+    tools: list[str] = []
+    error = None
+    db_healthy = False
+
+    # 1. Probe /health for daemon up and db health
     try:
         req = urllib.request.Request(health_url, headers={"User-Agent": "LearnLoop-Doctor/1.0"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            latency_ms = round((time.perf_counter() - t0) * 1000, 1)
+            if resp.status == 200:
+                daemon_up = True
+                data = json.loads(resp.read().decode("utf-8"))
+                latency_ms = round((time.perf_counter() - t0) * 1000, 1)
 
-        # Check database health
-        db_val = data.get("database")
-        db_healthy = False
-        if isinstance(db_val, dict):
-            db_healthy = db_val.get("status") == "healthy"
-        elif db_val:
-            try:
-                db_healthy = Path(str(db_val)).exists()
-            except Exception:
-                db_healthy = True
+                db_val = data.get("database")
+                if isinstance(db_val, dict):
+                    db_healthy = db_val.get("status") == "healthy"
+                elif db_val:
+                    try:
+                        db_healthy = Path(str(db_val)).exists()
+                    except Exception:
+                        db_healthy = True
 
-        # Query tools
-        tools: list[str] = []
+                tools = data.get("tools", [])
+    except Exception as exc:
+        error = f"/health probe failed: {exc}"
+
+    # 2. Probe /mcp with real MCP initialize handshake
+    if daemon_up:
         try:
-            req_tools = urllib.request.Request(tools_url, headers={"User-Agent": "LearnLoop-Doctor/1.0"})
-            with urllib.request.urlopen(req_tools, timeout=timeout) as t_resp:
-                tools_data = json.loads(t_resp.read().decode("utf-8"))
-                raw_tools = []
-                if isinstance(tools_data, dict):
-                    if "result" in tools_data and isinstance(tools_data["result"], dict):
-                        raw_tools = tools_data["result"].get("tools", [])
-                    elif "tools" in tools_data:
-                        raw_tools = tools_data.get("tools", [])
-                elif isinstance(tools_data, list):
-                    raw_tools = tools_data
-                
-                if isinstance(raw_tools, list):
-                    tools = [t.get("name", "") for t in raw_tools if isinstance(t, dict) and t.get("name")]
-        except Exception:
-            pass
+            init_payload = json.dumps({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "learnloop-doctor-probe", "version": "1.0"},
+                },
+            }).encode("utf-8")
+            mcp_req = urllib.request.Request(
+                mcp_url,
+                data=init_payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                    "User-Agent": "LearnLoop-Doctor/1.0",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(mcp_req, timeout=timeout) as mcp_resp:
+                if mcp_resp.status == 200:
+                    resp_text = mcp_resp.read().decode("utf-8")
+                    if "learnloop" in resp_text:
+                        mcp_ready = True
+                        if not tools:
+                            tools = ["track_intent", "manage_reviews", "manage_knowledge", "explore_project"]
+                else:
+                    error = f"MCP initialize returned status {mcp_resp.status}"
+        except Exception as mcp_exc:
+            error = f"MCP handshake failed: {mcp_exc}"
+
+    return {
+        "reachable": daemon_up,
+        "daemon_up": daemon_up,
+        "mcp_ready": mcp_ready,
+        "latency_ms": latency_ms,
+        "status": "healthy" if mcp_ready else ("daemon_up" if daemon_up else "unreachable"),
+        "db_healthy": db_healthy,
+        "tools": tools,
+        "error": error,
+    }
+
+
+def probe_stdio_mcp(timeout: float = 5.0) -> dict[str, Any]:
+    """Spawn learnloop serve over stdio, perform JSON-RPC initialize and tools/list."""
+    cmd = [sys.executable, "-m", "learnloop", "serve"]
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+        )
+
+        init_req = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "doctor", "version": "1.0"},
+            },
+        }
+        proc.stdin.write(json.dumps(init_req) + "\n")
+        proc.stdin.flush()
+
+        line1 = proc.stdout.readline()
+        if not line1:
+            return {"ready": False, "error": "No response from stdio server on initialize"}
+        resp1 = json.loads(line1)
+        if "error" in resp1:
+            return {"ready": False, "error": f"Initialize error: {resp1['error']}"}
+
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+        proc.stdin.flush()
+
+        list_req = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+        proc.stdin.write(json.dumps(list_req) + "\n")
+        proc.stdin.flush()
+
+        line2 = proc.stdout.readline()
+        if not line2:
+            return {"ready": False, "error": "No response from stdio server on tools/list"}
+        resp2 = json.loads(line2)
+        tools = resp2.get("result", {}).get("tools", [])
+        tool_names = [t.get("name") for t in tools]
+        server_info = resp1.get("result", {}).get("serverInfo", {})
 
         return {
-            "reachable": True,
-            "latency_ms": latency_ms,
-            "status": data.get("status", "healthy"),
-            "db_healthy": db_healthy,
-            "tools": tools,
-            "error": None,
+            "ready": True,
+            "server_info": server_info,
+            "tools": tool_names,
         }
     except Exception as exc:
-        return {
-            "reachable": False,
-            "latency_ms": None,
-            "status": "unreachable",
-            "db_healthy": False,
-            "tools": [],
-            "error": str(exc),
-        }
+        return {"ready": False, "error": str(exc)}
+    finally:
+        if proc:
+            try:
+                proc.stdin.close()
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass

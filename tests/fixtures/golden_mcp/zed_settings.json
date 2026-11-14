@@ -1,0 +1,13 @@
+{
+  "context_servers": {
+    "learnloop": {
+      "command": {
+        "path": "learnloop",
+        "args": [
+          "serve"
+        ]
+      }
+    }
+  }
+}
+

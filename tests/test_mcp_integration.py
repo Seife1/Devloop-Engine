@@ -58,19 +58,23 @@ class TestMCPServerIntegration:
             assert "my-new-project" in message
             assert "requests" in message or "flask" in message  # Detected tech
             
-            # Verify .learn/ directory structure created
-            learn_dir = workspace / ".learn"
-            assert learn_dir.exists()
-            assert (learn_dir / "queue").exists()
-            assert (learn_dir / ".gitignore").exists()
-            assert (learn_dir / "concepts.md").exists()
+            # Verify Ghost Mode zero pollution: workspace directory has NO .learn/ folder
+            from learnloop.config import get_workspace_storage_dir
+            assert not (workspace / ".learn").exists()
+            
+            # Verify isolated workspace storage created in OS user data
+            storage_dir = get_workspace_storage_dir(workspace)
+            assert storage_dir.exists()
+            assert (storage_dir / "queue").exists()
+            assert (storage_dir / ".gitignore").exists()
+            assert (storage_dir / "concepts.md").exists()
             
             # Verify gitignore content
-            gitignore_content = (learn_dir / ".gitignore").read_text()
+            gitignore_content = (storage_dir / ".gitignore").read_text()
             assert "queue/" in gitignore_content
             
             # Verify concepts.md content
-            concepts_content = (learn_dir / "concepts.md").read_text()
+            concepts_content = (storage_dir / "concepts.md").read_text()
             assert "Learning Concepts" in concepts_content
             
             # Verify project in database
@@ -85,7 +89,35 @@ class TestMCPServerIntegration:
             tech_names = [t.name for t in project.technologies]
             assert "requests" in tech_names
             assert "flask" in tech_names
-    
+
+    async def test_complete_new_project_workflow_in_repo(self):
+        """Test complete initialization workflow for a new project in in-repo mode."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workspace = Path(tmpdir) / "in-repo-project"
+            workspace.mkdir()
+            (workspace / ".learn").mkdir()
+            (workspace / "requirements.txt").write_text("requests==2.28.0\n")
+
+            git_dir = workspace / ".git"
+            git_dir.mkdir()
+
+            db_path = Path(tmpdir) / "test.db"
+            db = AsyncDatabase(db_path)
+            await db.initialize()
+
+            config = MCPServerConfig.default()
+            server = LearnLoopMCPServer(config, db)
+
+            result = await server.initialize(workspace)
+            assert result["success"] is True
+
+            learn_dir = workspace / ".learn"
+            assert learn_dir.exists()
+            assert (learn_dir / "queue").exists()
+            assert (learn_dir / ".gitignore").exists()
+            assert (learn_dir / "concepts.md").exists()
+            assert "Learning Concepts" in (learn_dir / "concepts.md").read_text()
+
     async def test_returning_user_workflow(self):
         """Test workflow for a user returning to an existing project."""
         with tempfile.TemporaryDirectory() as tmpdir:

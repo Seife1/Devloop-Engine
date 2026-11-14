@@ -11,15 +11,19 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+import logging
 from pathlib import Path
 from sqlite3 import Connection
 from typing import Annotated, Any, Literal
+
+log = logging.getLogger(__name__)
 
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
 from learnloop.capture import queue
 from learnloop.config import Settings
+from learnloop.mcp.guidance import build_status_and_guidance_payload
 from learnloop.mcp.schemas import (
     FilePath,
     ItemBand,
@@ -45,6 +49,7 @@ from learnloop.mcp.schemas import (
 from learnloop.services import (
     briefing_service,
     capture_service,
+    explanation_service,
     fact_service,
     knowledge_service,
     profile_service,
@@ -59,37 +64,44 @@ Db = Callable[[], AbstractContextManager[Connection]]
 
 
 def resolve_project_id(conn: Connection, project_id: str | None = None) -> str:
-    """Resolve project_id from argument, current workspace directory, or newest active project."""
+    """Resolve project_id from argument, current workspace directory, or unambiguous single project.
+
+    Raises ValueError if ambiguous (multiple projects exist and current working directory does not match).
+    """
     if project_id and project_id.strip():
         return project_id.strip()
+
+    all_projects = conn.execute("SELECT id, name, repo_path FROM projects").fetchall()
+    if not all_projects:
+        raise ValueError("No project registered in LearnLoop. Call track_intent with action='init_project' first.")
 
     # 1. Match current working directory against registered project repositories
     try:
         cwd = Path.cwd().resolve()
-        cwd_str = str(cwd)
-        row = conn.execute(
-            "SELECT id FROM projects WHERE repo_path=? COLLATE NOCASE LIMIT 1",
-            (cwd_str,),
-        ).fetchone()
-        if not row:
-            row = conn.execute(
-                "SELECT id FROM projects WHERE repo_path=? COLLATE NOCASE LIMIT 1",
-                (str(Path.cwd()),),
-            ).fetchone()
-        if row:
-            return str(row["id"])
-    except Exception:
-        pass
+        matching = []
+        for p in all_projects:
+            try:
+                repo_p = Path(p["repo_path"]).resolve()
+                if cwd == repo_p or repo_p in cwd.parents:
+                    matching.append(str(p["id"]))
+            except (OSError, ValueError) as exc:
+                log.debug("Path resolution skipped for project %s: %s", p.get("id"), exc)
+        if len(matching) >= 1:
+            return matching[0]
+    except Exception as exc:
+        log.debug("Failed to resolve current working directory: %s", exc)
 
-    # 2. Fall back to newest project by created_at
-    try:
-        row = conn.execute("SELECT id FROM projects ORDER BY created_at DESC LIMIT 1").fetchone()
-        if row:
-            return str(row["id"])
-    except Exception:
-        pass
+    # 2. Unambiguous single project fallback
+    if len(all_projects) == 1:
+        return str(all_projects[0]["id"])
 
-    raise ValueError("No project registered in LearnLoop. Call track_intent with action='init_project' first.")
+    # 3. Ambiguous: Multiple projects and cwd does not match any of them
+    proj_list = ", ".join(f"{p['name']} ({p['id']})" for p in all_projects)
+    raise ValueError(
+        f"Ambiguous project resolution: Current working directory '{Path.cwd()}' is not inside any registered project repository. "
+        f"Found {len(all_projects)} registered projects: [{proj_list}]. "
+        f"Please specify project_id explicitly (e.g. project_id='...') or open the IDE from the project directory."
+    )
 
 
 def register(mcp: FastMCP, db: Db, settings: Settings) -> None:
@@ -112,7 +124,14 @@ def register(mcp: FastMCP, db: Db, settings: Settings) -> None:
         repo_path: ShortText | None = None,
     ) -> dict[str, Any]:
         """Track learning intents, decisions, commit reconciliation, and project registration.
-        
+
+        Authoritative Guide: learnloop://instructions/current
+        Workflows:
+        - Before coding: track_intent(action="start_session", summary="...", files=[...])
+        - Architectural trade-offs: track_intent(action="log_decision", choice="...", alternatives=[...], tradeoffs="...")
+        - After git commit: track_intent(action="reconcile") to ingest commits and update briefing.
+        - First-time setup: track_intent(action="init_project", name="...", repo_path="...")
+
         Actions:
         - 'start_session': Declare what you will build before coding (summary, files, optional rationale/skills).
         - 'log_decision': Record an architectural or design choice (choice, alternatives, tradeoffs).
@@ -123,7 +142,14 @@ def register(mcp: FastMCP, db: Db, settings: Settings) -> None:
             if action == "init_project":
                 if not name or not repo_path:
                     raise ValueError("name and repo_path are required for init_project.")
-                return capture_service.start_project(conn, name, repo_path)
+                init_res = capture_service.start_project(conn, name, repo_path)
+                return {
+                    **init_res,
+                    "guidance": {
+                        "resource_uri": "learnloop://instructions/current",
+                        "action": "explore_project(action='guidance')",
+                    },
+                }
 
             pid = resolve_project_id(conn, project_id)
 
@@ -135,6 +161,10 @@ def register(mcp: FastMCP, db: Db, settings: Settings) -> None:
                 )
                 if commit_sha:
                     reconcile_service.reconcile(conn, pid, settings.abandon_days)
+                result["guidance"] = {
+                    "resource_uri": "learnloop://instructions/current",
+                    "action": "explore_project(action='guidance')",
+                }
                 return result
 
             elif action == "log_decision":
@@ -144,8 +174,15 @@ def register(mcp: FastMCP, db: Db, settings: Settings) -> None:
 
             elif action == "reconcile":
                 proj = capture_service.require_project(conn, pid)
-                stats = queue.ingest(conn, settings, pid, Path(proj["repo_path"]))
-                return {**stats, **reconcile_service.reconcile(conn, pid, settings.abandon_days)}
+                repo = Path(proj["repo_path"])
+                stats = queue.ingest(conn, settings, pid, repo)
+                reconciled = reconcile_service.reconcile(conn, pid, settings.abandon_days)
+                try:
+                    b = briefing_service.get_session_briefing(conn, pid, ingest=False)
+                    briefing_service.write_briefing_markdown(repo, b)
+                except Exception as exc:
+                    log.warning("Failed to refresh BRIEFING.md during reconcile: %s", exc)
+                return {**stats, **reconciled}
 
             raise ValueError(f"Unknown action: {action}")
 
@@ -163,6 +200,13 @@ def register(mcp: FastMCP, db: Db, settings: Settings) -> None:
     ) -> dict[str, Any]:
         """Manage spaced reviews, SM-2 scheduling, session briefings, and snoozing.
 
+        Authoritative Guide: learnloop://instructions/current
+        Workflows:
+        - Session catch-up: manage_reviews(action="briefing") or read learnloop://project/current/briefing
+        - Daily spaced reviews: manage_reviews(action="due", limit=3)
+        - Grade review: manage_reviews(action="record", key="...", question="...", learner_answer="...", score=4)
+        - Snooze review: manage_reviews(action="snooze", key="...", days=7)
+
         Actions:
         - 'briefing': Calm session-start catch-up briefing showing changes and due items.
         - 'due': Fetch up to 3 knowledge items due for spaced review today.
@@ -173,14 +217,33 @@ def register(mcp: FastMCP, db: Db, settings: Settings) -> None:
             pid = resolve_project_id(conn, project_id)
 
             if action == "briefing":
-                return briefing_service.get_session_briefing(conn, project_id=pid)
+                briefing = briefing_service.get_session_briefing(conn, project_id=pid)
+                if isinstance(briefing, dict):
+                    briefing["guidance"] = {
+                        "resource_uri": "learnloop://instructions/current",
+                        "action": "explore_project(action='guidance')",
+                    }
+                return briefing
 
             elif action == "due":
                 return review_service.review_due(conn, project_id=pid, limit=limit)
 
             elif action == "record":
-                if not key or not question or not learner_answer or score is None:
-                    raise ValueError("key, question, learner_answer, and score are required for record.")
+                missing = []
+                if not key:
+                    missing.append("key")
+                if not question:
+                    missing.append("question")
+                if not learner_answer:
+                    missing.append("learner_answer")
+                if score is None:
+                    missing.append("score")
+                if missing:
+                    raise ValueError(
+                        f"Fields {missing} failed: key, question, learner_answer, and score are required for record. "
+                        "Example: manage_reviews(action='record', key='comp_auth', question='What is token expiry?', "
+                        "learner_answer='Expires after 1 hour', score=4)"
+                    )
                 return review_service.record_review(
                     conn,
                     project_id=pid,
@@ -193,14 +256,17 @@ def register(mcp: FastMCP, db: Db, settings: Settings) -> None:
 
             elif action == "snooze":
                 if not key:
-                    raise ValueError("key is required for snooze.")
+                    raise ValueError(
+                        "Field 'key' failed: key is required for snooze. "
+                        "Example: manage_reviews(action='snooze', key='comp_auth', days=7)"
+                    )
                 return review_service.snooze_item(conn, project_id=pid, key=key, days=days)
 
             raise ValueError(f"Unknown action: {action}")
 
     @mcp.tool()
     def manage_knowledge(
-        action: Literal["register", "list", "readiness", "prompt", "explain"] = "list",
+        action: Literal["register", "list", "readiness", "prompt", "answer", "explain", "defensibility"] = "list",
         project_id: str | None = None,
         key: ItemKey | None = None,
         title: ItemTitle | None = None,
@@ -220,22 +286,58 @@ def register(mcp: FastMCP, db: Db, settings: Settings) -> None:
         depth: Annotated[int, Field(ge=1, le=5)] | None = None,
         self_rating: SelfRating | None = None,
         max_context_lines: Annotated[int, Field(ge=10, le=100)] = 50,
+        question: ReviewQuestionText | None = None,
+        attempt_id: str | None = None,
+        key_points: list[Any] | None = None,
+        rubric: dict[str, Any] | str | None = None,
+        quality: Annotated[int, Field(ge=0, le=5)] | None = None,
+        confidence: Annotated[int, Field(ge=1, le=5)] | None = None,
+        model_name: str | None = None,
     ) -> dict[str, Any]:
         """Manage project knowledge items, explain-backs, readiness metrics, and questions.
+
+        Authoritative Guide: learnloop://instructions/current
+        Workflows:
+        - Register item: manage_knowledge(action="register", key="...", title="...", kind="...", band="...", files=[...], summary="...")
+        - Defensibility Explain-Back (strict order):
+          1. Fix points & question: manage_knowledge(action="prompt", key="...", question="...", key_points=[...])
+          2. Ask ONE question in chat and wait for learner.
+          3. Store learner answer: manage_knowledge(action="answer", key="...", attempt_id="...", learner_text="...", confidence=4)
+          4. Grade rubric: manage_knowledge(action="explain", key="...", attempt_id="...", quality=4, rubric={...})
+        - Check defensibility: manage_knowledge(action="defensibility", key="...")
 
         Actions:
         - 'register': Register or update a knowledge item (key, title, kind, band, files, summary).
         - 'list': List project items (optional filters: band, status, stale_only, detailed).
         - 'readiness': Get count-based readiness metrics (explained, stale, due, band counts).
         - 'prompt': Generate depth-appropriate explain-back questions (2-4) and code context.
-        - 'explain': Record learner's explain-back and rubric score (0.0-1.0).
+        - 'answer': Record learner's answer first before grading (answer first, reveal later).
+        - 'explain': Grade recorded answer against ground truth using structured rubric (SM-2 quality 0-5).
+        - 'defensibility': View latest verified rubric results and calibration gaps per item.
         """
         with db() as conn:
             pid = resolve_project_id(conn, project_id)
 
             if action == "register":
-                if not key or not title or not kind or not band or not files or not summary:
-                    raise ValueError("key, title, kind, band, files, and summary are required for register.")
+                missing = []
+                if not key:
+                    missing.append("key")
+                if not title:
+                    missing.append("title")
+                if not kind:
+                    missing.append("kind")
+                if not band:
+                    missing.append("band")
+                if not files:
+                    missing.append("files")
+                if not summary:
+                    missing.append("summary")
+                if missing:
+                    raise ValueError(
+                        f"Fields {missing} failed: key, title, kind, band, files, and summary are required for register. "
+                        "Example: manage_knowledge(action='register', key='comp_auth', title='Auth Gateway', "
+                        "kind='component', band='intermediate', files=['main.py'], summary='Token authentication gateway')"
+                    )
                 return knowledge_service.register_knowledge_item(
                     conn,
                     project_id=pid,
@@ -265,15 +367,65 @@ def register(mcp: FastMCP, db: Db, settings: Settings) -> None:
                 return readiness_service.get_project_readiness(conn, project_id=pid)
 
             elif action == "prompt":
+                explanation_service.check_explain_schema_version(conn)
                 if not key:
-                    raise ValueError("key is required for prompt.")
+                    raise ValueError(
+                        "Field 'key' failed: key is required for prompt. "
+                        "Send key='<item_key>'. To establish rubric points before asking the learner, also send "
+                        "question='...' and key_points=[{'point': '...', 'ref': 'file.py', 'evidence': '...'}, ...]."
+                    )
+                if key_points:
+                    return explanation_service.create_pending_attempt(
+                        conn, project_id=pid, key=key, key_points=key_points, question=question
+                    )
                 return knowledge_service.generate_item_explanation_prompt(
                     conn, project_id=pid, key=key, max_context_lines=max_context_lines
                 )
 
+            elif action == "answer":
+                explanation_service.check_explain_schema_version(conn)
+                missing = []
+                if not key:
+                    missing.append("key")
+                if not learner_text:
+                    missing.append("learner_text")
+                if missing:
+                    raise ValueError(
+                        f"Fields {missing} failed: key and learner_text are required for answer. "
+                        "Example: manage_knowledge(action='answer', key='comp_auth', attempt_id='exp_...', "
+                        "learner_text='User answer verbatim in chat', confidence=4)"
+                    )
+                return explanation_service.record_answer(
+                    conn,
+                    project_id=pid,
+                    key=key,
+                    learner_text=learner_text,
+                    question=question,
+                    confidence=confidence or self_rating,
+                    key_points=key_points,
+                    attempt_id=attempt_id,
+                )
+
             elif action == "explain":
+                explanation_service.check_explain_schema_version(conn)
+                if rubric is not None or attempt_id is not None or (learner_text is None and (quality is not None or score is not None)):
+                    return explanation_service.grade_attempt(
+                        conn,
+                        project_id=pid,
+                        attempt_id=attempt_id,
+                        key=key,
+                        rubric=rubric,
+                        quality=quality,
+                        score=score,
+                        model_name=model_name,
+                        grader="agent",
+                    )
                 if not key or not learner_text or score is None:
-                    raise ValueError("key, learner_text, and score are required for explain.")
+                    raise ValueError(
+                        "Fields for action='explain' failed: key, learner_text, and score (or key, rubric, and quality) are required for explain. "
+                        "Example for grading: manage_knowledge(action='explain', key='comp_auth', attempt_id='exp_...', "
+                        "quality=4, rubric={'key_points': [...], 'covered_points': [...], 'missed_points': [...], 'evidence_notes': '...'})"
+                    )
                 return knowledge_service.record_explanation(
                     conn,
                     project_id=pid,
@@ -285,11 +437,18 @@ def register(mcp: FastMCP, db: Db, settings: Settings) -> None:
                     self_rating=self_rating,
                 )
 
+            elif action == "defensibility":
+                explanation_service.check_explain_schema_version(conn)
+                return {
+                    "project_id": pid,
+                    "defensibility": explanation_service.get_defensibility(conn, project_id=pid, key=key),
+                }
+
             raise ValueError(f"Unknown action: {action}")
 
     @mcp.tool()
     def explore_project(
-        action: Literal["tour", "refresh_tech", "add_fact", "set_profile"] = "tour",
+        action: Literal["tour", "refresh_tech", "add_fact", "set_profile", "guidance", "refresh_index", "sync"] = "tour",
         project_id: str | None = None,
         topic: str | None = None,
         fact: str | None = None,
@@ -303,13 +462,24 @@ def register(mcp: FastMCP, db: Db, settings: Settings) -> None:
         audience: LearnerAudience | None = None,
         max_uncovered: int = 10,
     ) -> dict[str, Any]:
-        """Explore codebase walkthroughs, tech stack detection, verified insights, and profile setup.
+        """Explore codebase walkthroughs, tech stack detection, verified insights, profile setup, and guidance.
+
+        Authoritative Guide: learnloop://instructions/current
+        Workflows:
+        - Codebase tour: explore_project(action="tour")
+        - Tech stack scan: explore_project(action="refresh_tech")
+        - Sync project files: explore_project(action="sync") or explore_project(action="refresh_index")
+        - Architecture fact: explore_project(action="add_fact", topic="...", fact="...", source_url="...", source_title="...", retrieved_at="...")
+        - Learner profile: explore_project(action="set_profile", level="...", goal="...")
+        - Capabilities & rules: explore_project(action="guidance")
 
         Actions:
         - 'tour': Plan or start interactive walkthrough (top dirs, manifests, uncovered files).
-        - 'refresh_tech': Scan repository dependencies (Python, Node, Go, Rust, Docker).
+        - 'refresh_tech': Scan repository dependencies (Python, Node, Go, Rust, Docker) and sync file index.
+        - 'refresh_index' / 'sync': Scan and synchronize repository file baseline snapshot and detected tech stack.
         - 'add_fact': Record a verified technical insight, origin history, or spec update (max 300 chars).
         - 'set_profile': Configure learner preferences (level, goal, session minutes, target audience).
+        - 'guidance': Discover active project capabilities, rules precedence, workflows, and authoritative guide.
         """
         with db() as conn:
             pid = resolve_project_id(conn, project_id)
@@ -320,7 +490,18 @@ def register(mcp: FastMCP, db: Db, settings: Settings) -> None:
                 )
 
             elif action == "refresh_tech":
+                knowledge_service.sync_project_files(conn, pid)
                 return technology_service.refresh_technologies(conn, project_id=pid)
+
+            elif action in ("refresh_index", "sync"):
+                files = knowledge_service.sync_project_files(conn, pid)
+                tech = technology_service.refresh_technologies(conn, project_id=pid)
+                return {
+                    "project_id": pid,
+                    "indexed_files_count": len(files),
+                    "technologies_count": tech.get("count", 0),
+                    "status": "synchronized",
+                }
 
             elif action == "add_fact":
                 if not topic or not fact or not source_url or not source_title or not retrieved_at:
@@ -344,6 +525,29 @@ def register(mcp: FastMCP, db: Db, settings: Settings) -> None:
                     session_minutes=session_minutes,
                     audience=audience,
                     project_id=pid,
+                )
+
+            elif action == "guidance":
+                proj = capture_service.require_project(conn, pid)
+                is_fallback = False
+                fallback_reason = None
+                try:
+                    cwd = Path.cwd().resolve()
+                    repo_p = Path(proj["repo_path"]).resolve()
+                    if cwd != repo_p and repo_p not in cwd.parents:
+                        is_fallback = True
+                        fallback_reason = (
+                            f"Current working directory '{cwd}' does not match registered repo path '{repo_p}'; "
+                            f"defaulted to project '{proj['name']}' ({pid})."
+                        )
+                except Exception:
+                    pass
+                return build_status_and_guidance_payload(
+                    project_id=str(proj["id"]),
+                    project_name=str(proj["name"]),
+                    repo_path=str(proj["repo_path"]),
+                    is_fallback=is_fallback,
+                    fallback_reason=fallback_reason,
                 )
 
             raise ValueError(f"Unknown action: {action}")

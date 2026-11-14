@@ -39,22 +39,27 @@ async def test_phase_b_e2e_full_workflow(settings, tmp_path, monkeypatch):
     _git(repo, "commit", "-m", "feat: initial worker implementation")
 
     # 1. Init & Backfill
-    assert cmd_init(repo) == 0
+    assert cmd_init(repo, in_repo=True) == 0
     assert cmd_record_commit(repo) == 0
     assert cmd_backfill(repo, limit=10) == 0
 
     server = build_server(settings)
 
     # 2. Register project and ingest
-    proj = await call(server, "start_project", {"name": "Phase B Project", "repo_path": str(repo)})
+    proj = await call(
+        server,
+        "track_intent",
+        {"action": "init_project", "name": "Phase B Project", "repo_path": str(repo)},
+    )
     pid = proj["id"]
-    await call(server, "ingest_queue", {"project_id": pid})
+    await call(server, "track_intent", {"action": "reconcile", "project_id": pid})
 
     # 3. Register knowledge item
     await call(
         server,
-        "register_knowledge_item",
+        "manage_knowledge",
         {
+            "action": "register",
             "project_id": pid,
             "key": "queue.worker",
             "title": "Queue Worker",
@@ -68,8 +73,9 @@ async def test_phase_b_e2e_full_workflow(settings, tmp_path, monkeypatch):
     # 4. Explain the item
     exp_res = await call(
         server,
-        "record_explanation",
+        "manage_knowledge",
         {
+            "action": "explain",
             "project_id": pid,
             "key": "queue.worker",
             "learner_text": "Queue Worker processes tasks asynchronously from the work queue.",
@@ -80,7 +86,7 @@ async def test_phase_b_e2e_full_workflow(settings, tmp_path, monkeypatch):
     assert exp_res["depth"] == 1
 
     # 5. Briefing before any modification
-    briefing_1 = await call(server, "get_session_briefing", {"project_id": pid})
+    briefing_1 = await call(server, "manage_reviews", {"action": "briefing", "project_id": pid})
     assert briefing_1["changes_since_briefing"]["stale_items_count"] == 0
     # Payload cap
     assert len(json.dumps(briefing_1).encode("utf-8")) <= 3072
@@ -93,13 +99,13 @@ async def test_phase_b_e2e_full_workflow(settings, tmp_path, monkeypatch):
     assert cmd_record_commit(repo) == 0
 
     # 7. Briefing after change: detects staleness and suggests 'explain-stale'
-    briefing_2 = await call(server, "get_session_briefing", {"project_id": pid})
+    briefing_2 = await call(server, "manage_reviews", {"action": "briefing", "project_id": pid})
     assert briefing_2["changes_since_briefing"]["stale_items_count"] == 1
     assert briefing_2["suggested_next"] == "explain-stale"
     assert len(json.dumps(briefing_2).encode("utf-8")) <= 3072
 
     # 8. review_due: stale item is due immediately and jumps to front
-    due_res = await call(server, "review_due", {"project_id": pid, "limit": 3})
+    due_res = await call(server, "manage_reviews", {"action": "due", "project_id": pid, "limit": 3})
     assert len(due_res["items"]) == 1
     assert due_res["items"][0]["key"] == "queue.worker"
     assert due_res["items"][0]["is_stale"] is True
@@ -108,8 +114,9 @@ async def test_phase_b_e2e_full_workflow(settings, tmp_path, monkeypatch):
     fake_secret = "ghp_123456789012345678901234567890123456"
     rev_res = await call(
         server,
-        "record_review",
+        "manage_reviews",
         {
+            "action": "record",
             "project_id": pid,
             "key": "queue.worker",
             "question": f"How do you authenticate token {fake_secret} in worker?",
@@ -123,18 +130,22 @@ async def test_phase_b_e2e_full_workflow(settings, tmp_path, monkeypatch):
     assert rev_res["concept_log_written"] is True
 
     # 10. snooze_item: test snoozing
-    snooze_res = await call(server, "snooze_item", {"project_id": pid, "key": "queue.worker", "days": 7})
+    snooze_res = await call(
+        server,
+        "manage_reviews",
+        {"action": "snooze", "project_id": pid, "key": "queue.worker", "days": 7},
+    )
     assert snooze_res["days"] == 7
 
     # 11. Prompts registration check
     p_catchup = await server.get_prompt("catch-up", {"project_id": pid})
-    assert "get_session_briefing" in p_catchup.messages[0].content.text
+    assert "manage_reviews" in p_catchup.messages[0].content.text
 
     p_review = await server.get_prompt("review", {"project_id": pid})
-    assert "review_due" in p_review.messages[0].content.text
+    assert "manage_reviews" in p_review.messages[0].content.text
 
     p_interview = await server.get_prompt("interview", {"project_id": pid})
-    assert "record_review" in p_interview.messages[0].content.text
+    assert "manage_reviews" in p_interview.messages[0].content.text
 
     # 12. CLI subcommands test
     with patch("sys.stdout", new_callable=StringIO) as mock_out:

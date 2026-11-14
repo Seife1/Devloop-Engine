@@ -35,8 +35,8 @@ async def test_phase_a_e2e_full_workflow(settings, tmp_path):
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "feat: initial service implementation")
 
-    # 1. Init .learn/
-    assert cmd_init(repo) == 0
+    # 1. Init in-repo mode
+    assert cmd_init(repo, in_repo=True) == 0
     assert (repo / ".learn" / "queue").is_dir()
 
     # 2. Backfill pre-existing commits and tracked snapshot
@@ -44,12 +44,16 @@ async def test_phase_a_e2e_full_workflow(settings, tmp_path):
 
     server = build_server(settings)
 
-    # 3. Register project
-    proj = await call(server, "start_project", {"name": "Phase A Project", "repo_path": str(repo)})
+    # 3. Register project via track_intent
+    proj = await call(
+        server,
+        "track_intent",
+        {"action": "init_project", "name": "Phase A Project", "repo_path": str(repo)},
+    )
     pid = proj["id"]
 
-    # 4. Ingest queue (processes backfill entries)
-    ingest_res = await call(server, "ingest_queue", {"project_id": pid})
+    # 4. Ingest queue (processes backfill entries) via track_intent reconcile
+    ingest_res = await call(server, "track_intent", {"action": "reconcile", "project_id": pid})
     assert ingest_res["ingested"] >= 1
     # Backfilled commits must not create exposure or appear in unexplained
     assert len(ingest_res["unexplained"]) == 0
@@ -57,22 +61,23 @@ async def test_phase_a_e2e_full_workflow(settings, tmp_path):
     # 5. Set learner profile
     prof = await call(
         server,
-        "set_learner_profile",
-        {"level": "junior", "goal": "interview", "session_minutes": 15, "audience": "tech-lead"},
+        "explore_project",
+        {"action": "set_profile", "level": "junior", "goal": "interview", "session_minutes": 15, "audience": "tech-lead"},
     )
     assert prof["level"] == "junior"
     assert prof["audience"] == "tech-lead"
 
-    # 6. Tour
-    tour = await call(server, "get_project_tour", {"project_id": pid})
+    # 6. Tour via explore_project
+    tour = await call(server, "explore_project", {"action": "tour", "project_id": pid})
     assert "src" in tour["top_level_dirs"]
     assert "src/service.py" in tour["uncovered_files"]
 
     # 7. Register knowledge item
     reg = await call(
         server,
-        "register_knowledge_item",
+        "manage_knowledge",
         {
+            "action": "register",
             "project_id": pid,
             "key": "core.service",
             "title": "Core Service",
@@ -92,8 +97,9 @@ async def test_phase_a_e2e_full_workflow(settings, tmp_path):
     # 8. Record learner explanation
     exp = await call(
         server,
-        "record_explanation",
+        "manage_knowledge",
         {
+            "action": "explain",
             "project_id": pid,
             "key": "core.service",
             "learner_text": "The core service coordinates application logic via run().",
@@ -104,7 +110,7 @@ async def test_phase_a_e2e_full_workflow(settings, tmp_path):
     assert exp["baseline_commit"] is not None
 
     # 9. Verify not stale right now
-    stale_initial = await call(server, "list_stale_items", {"project_id": pid})
+    stale_initial = await call(server, "manage_knowledge", {"action": "list", "stale_only": True, "project_id": pid})
     assert stale_initial["count"] == 0
 
     # 10. Make a new commit touching src/service.py (sleep 1.1s to ensure strictly newer git timestamp)
@@ -117,8 +123,8 @@ async def test_phase_a_e2e_full_workflow(settings, tmp_path):
     # Record commit (hook side)
     assert cmd_record_commit(repo) == 0
 
-    # 11. Call list_stale_items (auto-ingests the queue!)
-    stale_after = await call(server, "list_stale_items", {"project_id": pid})
+    # 11. Call list with stale_only=True (auto-ingests the queue!)
+    stale_after = await call(server, "manage_knowledge", {"action": "list", "stale_only": True, "project_id": pid})
     assert stale_after["count"] == 1
     stale_item = stale_after["stale_items"][0]
     assert stale_item["key"] == "core.service"

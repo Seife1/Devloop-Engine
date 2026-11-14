@@ -1,6 +1,6 @@
 # LearnLoop
 
-![Version](https://img.shields.io/badge/version-0.11.1-blue.svg) ![License](https://img.shields.io/badge/license-MIT-green.svg)
+![Version](https://img.shields.io/badge/version-0.12.0-blue.svg) ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 An MCP server that shows you where your AI coding agent did work you can't yet do alone, then gives you
 short, targeted practice to close the gap.
@@ -405,7 +405,8 @@ We welcome community contributions, bug reports, and architectural proposals!
 
 LearnLoop follows strict [Semantic Versioning (SemVer 2.0.0)](https://semver.org/).
 
-- **Latest Release**: **[v0.11.1](CHANGELOG.md#0111---2026-11-07)** (2026-11-07) — Added native user-level VS Code Copilot instruction files (`~/.copilot/instructions/learnloop.instructions.md`) with `applyTo: "**"` frontmatter and automatic merging of `chat.instructionsFilesLocations` in user `settings.json`.
+- **Latest Release**: **[v0.12.0](CHANGELOG.md#0120---2026-11-08)** (2026-11-09) — Automatic repository baseline file indexing (`sync_project_files`), auto-healing knowledge registration on existing code, canonical agent guidance resource (`learnloop://instructions/current`), verifiable capabilities and rules discovery (`explore_project(action="guidance")`), process-safe atomic SQLite migration runner (`016_explain_attempts_v2.sql`), immutable checksum guard for migrations 001-015, actionable schema-behind refusal on explain-back operations, historical explanation backfill, and schema verification in `learnloop doctor`.
+- **[v0.11.1](CHANGELOG.md#0111---2026-11-07)** (2026-11-07) — Added native user-level VS Code Copilot instruction files (`~/.copilot/instructions/learnloop.instructions.md`) with `applyTo: "**"` frontmatter and automatic merging of `chat.instructionsFilesLocations` in user `settings.json`.
 - **[v0.11.0](CHANGELOG.md#0110---2026-11-06)** (2026-11-06) — Updated canonical agent rules across all templates to the 4 domain-clustered schema and routed Ghost Mode global rules directly into native editor instruction locations (Windsurf memories, Cursor rules, Claude, Antigravity).
 - **[v0.10.1](CHANGELOG.md#0101---2026-11-05)** (2026-11-05) — Resolved `learnloop dashboard` socket port collision when daemon is already active, added interactive purge confirmation to `learnloop uninstall`, and added root `--purge` CLI flag.
 - **[v0.10.0](CHANGELOG.md#0100---2026-11-05)** (2026-11-05) — Pruned redundant `integrate` CLI subcommand and removed legacy shell wrapper scripts (`tools.sh`, `environment.sh`, aliases); `learnloop init` is now the single unified command for project setup and IDE integration.

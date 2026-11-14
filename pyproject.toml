@@ -1,24 +1,23 @@
 [project]
 name = "learnloop"
-version = "0.11.1"
+version = "0.12.0"
 description = "MCP server that turns what your AI coding agent builds into targeted practice."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [
-  "mcp>=1.2,<2",        # v2 renamed FastMCP -> MCPServer; migrate deliberately (see docs/adr/0002)
+  "mcp>=1.30.0,<2",     # v2 renamed FastMCP -> MCPServer; migrate deliberately (see docs/adr/0002)
   "platformdirs>=4",
   "pyyaml>=6",
   "aiosqlite>=0.20",    # Async SQLite for MCP integration
   "fastapi>=0.115",     # Core dependency for local mission control dashboard
   "uvicorn>=0.30",      # ASGI server for local dashboard
-  "sse-starlette>=2",   # SSE streaming for real-time dashboard events
   "python-multipart>=0.0.12",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio>=0.23", "hypothesis>=6.0", "ruff>=0.5", "mypy>=1.10", "types-PyYAML"]
-http = ["fastapi>=0.115", "uvicorn>=0.30", "sse-starlette>=2", "python-multipart>=0.0.12"]
+http = ["fastapi>=0.115", "uvicorn>=0.30", "python-multipart>=0.0.12"]
 
 [project.scripts]
 learnloop = "learnloop.cli:main"

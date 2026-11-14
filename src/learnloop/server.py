@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from mcp.server.fastmcp import FastMCP
 
 from learnloop.config import Settings
-from learnloop.mcp import prompts
+from learnloop.mcp import prompts, resources
 from learnloop.mcp.tools import cluster
 from learnloop.persistence.db import connect
 
@@ -26,4 +26,5 @@ def build_server(settings: Settings | None = None) -> FastMCP:
     mcp = FastMCP("learnloop")
     cluster.register(mcp, db, settings)
     prompts.register(mcp)
+    resources.register(mcp, db, settings)
     return mcp

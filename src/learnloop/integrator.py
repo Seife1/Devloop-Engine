@@ -47,10 +47,8 @@ class LearnLoopIntegrator:
         if self.in_repo:
             self.ide_configs = {
                 "vscode": [
-                    self.project_root / ".vscode" / "settings.json",
                     self.project_root / ".vscode" / "mcp.json",
                     self.project_root / ".github" / "copilot-instructions.md",
-                    self.project_root / ".github" / "instructions" / "learnloop.instructions.md",
                 ],
                 "cursor": [
                     self.project_root / ".cursorrules",
@@ -74,21 +72,39 @@ class LearnLoopIntegrator:
             }
         else:
             self.ide_configs = {
-                "vscode": self._get_vscode_user_settings_paths() + [
-                    self._get_vscode_copilot_instructions_path(),
-                    self._get_vscode_learnloop_instructions_path(),
-                ],
+                "vscode": self._get_vscode_user_mcp_paths(),
                 "cursor": [self._get_cursor_global_config_path(), self._get_cursor_global_rules_path()],
                 "claude": [p for p in [self._get_claude_desktop_config_path(), self._get_claude_global_rules_path()] if p],
                 "windsurf": [self._get_windsurf_global_config_path(), self._get_windsurf_global_rules_path()],
                 "zed": [self._get_zed_global_config_path()],
-                "agents": self._get_agents_global_rule_paths(),
-                "any": [Path.home() / ".learnloop" / "rules" / ".learnloop_rules.md"]
+                "agents": [self._get_antigravity_global_config_path()],
+                "any": []
             }
 
     @staticmethod
+    def _get_vscode_user_mcp_paths() -> List[Path]:
+        """Return platform-specific user mcp.json paths for VS Code and Insiders."""
+        paths = []
+        if sys.platform == "win32":
+            appdata = os.environ.get("APPDATA")
+            if appdata:
+                paths.append(Path(appdata) / "Code" / "User" / "mcp.json")
+                paths.append(Path(appdata) / "Code - Insiders" / "User" / "mcp.json")
+            else:
+                paths.append(Path.home() / "AppData" / "Roaming" / "Code" / "User" / "mcp.json")
+        elif sys.platform == "darwin":
+            paths.append(Path.home() / "Library" / "Application Support" / "Code" / "User" / "mcp.json")
+            paths.append(Path.home() / "Library" / "Application Support" / "Code - Insiders" / "User" / "mcp.json")
+        else:
+            xdg = os.environ.get("XDG_CONFIG_HOME")
+            base = Path(xdg) if xdg else Path.home() / ".config"
+            paths.append(base / "Code" / "User" / "mcp.json")
+            paths.append(base / "Code - Insiders" / "User" / "mcp.json")
+        return paths
+
+    @staticmethod
     def _get_vscode_user_settings_paths() -> List[Path]:
-        """Return platform-specific user settings paths for VS Code and Insiders."""
+        """Return platform-specific user settings paths for VS Code and Insiders (legacy cleanup)."""
         paths = []
         if sys.platform == "win32":
             appdata = os.environ.get("APPDATA")
@@ -134,35 +150,6 @@ class LearnLoopIntegrator:
     def _get_vscode_learnloop_instructions_path() -> Path:
         """Return user-level fallback LearnLoop instructions file path for VS Code."""
         return Path.home() / ".learnloop" / "rules" / "learnloop.instructions.md"
-
-    @staticmethod
-    def _integrate_vscode_copilot_settings(config_path: Path) -> None:
-        """Safely merge chat.instructionsFilesLocations into VS Code settings.json."""
-        try:
-            config = {}
-            if config_path.exists():
-                try:
-                    config = json.loads(config_path.read_text(encoding="utf-8"))
-                except Exception:
-                    config = {}
-
-            locs = config.get("chat.instructionsFilesLocations", {})
-            if not isinstance(locs, dict):
-                locs = {}
-
-            copilot_dir = str(Path.home() / ".copilot" / "instructions")
-            learnloop_dir = str(Path.home() / ".learnloop" / "rules")
-
-            locs[copilot_dir] = True
-            locs["~/.copilot/instructions"] = True
-            locs[learnloop_dir] = True
-            locs["~/.learnloop/rules"] = True
-
-            config["chat.instructionsFilesLocations"] = locs
-            config_path.parent.mkdir(parents=True, exist_ok=True)
-            config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
-        except Exception:
-            pass
 
     @staticmethod
     def _uninstall_vscode_copilot_locations(config_path: Path) -> bool:
@@ -224,7 +211,10 @@ class LearnLoopIntegrator:
 
     @staticmethod
     def _get_zed_global_config_path() -> Path:
-        """Return user-level global Zed configuration path."""
+        """Return user-level global Zed configuration path.
+        
+        Verified against Zed documentation: https://zed.dev/docs/assistant/context-servers
+        """
         if sys.platform == "win32":
             appdata = os.environ.get("APPDATA")
             if appdata:
@@ -250,18 +240,44 @@ class LearnLoopIntegrator:
         return Path.home() / ".claude" / "CLAUDE.md"
 
     @staticmethod
+    def _get_cursor_global_hooks_path() -> Path:
+        """Return user-level global Cursor hooks path.
+        
+        Verified against Cursor documentation: https://docs.cursor.com/agent/hooks
+        """
+        return Path.home() / ".cursor" / "hooks.json"
+
+    @staticmethod
+    def _get_claude_global_settings_path() -> Path:
+        """Return user-level global Claude Code settings path.
+        
+        Verified against Claude Code documentation: https://docs.anthropic.com/en/docs/claude-code/hooks
+        """
+        return Path.home() / ".claude" / "settings.json"
+
+    @staticmethod
+    def _get_antigravity_global_config_path() -> Path:
+        """Return user-level global Antigravity MCP configuration path.
+        
+        Verified against Antigravity documentation: https://antigravity.google/docs/mcp
+        """
+        return Path.home() / ".gemini" / "config" / "mcp_config.json"
+
+    @staticmethod
+    def _get_antigravity_global_rules_path() -> Path:
+        """Return user-level global Antigravity rules path."""
+        return Path.home() / ".gemini" / "antigravity" / "rules" / "learnloop.md"
+
+    @staticmethod
     def _get_agents_global_rule_paths() -> List[Path]:
-        """Return user-level global rules paths for Antigravity, Gemini CLI, and universal agents."""
+        """Return user-level global rules paths for Antigravity and Gemini CLI agents."""
         return [
             Path.home() / ".gemini" / "antigravity" / "rules" / "learnloop.md",
             Path.home() / ".gemini" / "rules" / "learnloop.md",
-            Path.home() / ".learnloop" / "rules" / "AGENTS.md",
-            Path.home() / ".learnloop" / "rules" / "GEMINI.md",
         ]
 
     def detect_ide_status(self) -> Dict[str, Dict[str, Any]]:
         """Return rich detection status for each supported IDE."""
-        # Cursor
         cursor_detected = (
             (self.project_root / ".cursor").exists()
             or (self.project_root / ".cursorrules").exists()
@@ -270,7 +286,6 @@ class LearnLoopIntegrator:
             or (sys.platform == "win32" and (Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "cursor").exists())
         )
 
-        # VS Code
         vscode_detected = (
             (self.project_root / ".vscode").exists()
             or (Path.home() / ".vscode").exists()
@@ -278,7 +293,6 @@ class LearnLoopIntegrator:
             or (sys.platform == "win32" and (Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Microsoft VS Code").exists())
         )
 
-        # Windsurf
         windsurf_detected = (
             (self.project_root / ".windsurf").exists()
             or (self.project_root / ".windsurfrules").exists()
@@ -287,7 +301,6 @@ class LearnLoopIntegrator:
             or (sys.platform == "win32" and (Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Windsurf").exists())
         )
 
-        # Claude Desktop / Code
         claude_cfg = self._get_claude_desktop_config_path()
         claude_detected = (
             (self.project_root / "CLAUDE.md").exists()
@@ -295,7 +308,6 @@ class LearnLoopIntegrator:
             or bool(shutil.which("claude"))
         )
 
-        # Zed
         zed_detected = (
             (self.project_root / ".zed").exists()
             or (Path.home() / ".config" / "zed").exists()
@@ -303,23 +315,22 @@ class LearnLoopIntegrator:
             or (sys.platform == "win32" and (Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Zed").exists())
         )
 
-        # Universal Agents (AGENTS.md / GEMINI.md)
         agents_detected = (
             (self.project_root / "AGENTS.md").exists()
             or (self.project_root / "GEMINI.md").exists()
-            or True  # Universal - always recommended
+            or (Path.home() / ".gemini").exists()
         )
 
         return {
             "cursor": {
                 "name": "Cursor",
-                "desc": "Generates .cursorrules and configures MCP in .cursor/mcp.json",
+                "desc": "Configures MCP in mcp.json and rules in learnloop.mdc",
                 "detected": cursor_detected,
                 "badge": "Detected" if cursor_detected else "Available",
             },
             "vscode": {
                 "name": "VS Code",
-                "desc": "Configures MCP in .vscode/settings.json",
+                "desc": "Configures MCP in mcp.json (servers key)",
                 "detected": vscode_detected,
                 "badge": "Detected" if vscode_detected else "Available",
             },
@@ -337,65 +348,60 @@ class LearnLoopIntegrator:
             },
             "zed": {
                 "name": "Zed",
-                "desc": "Configures MCP in .zed/settings.json",
+                "desc": "Configures MCP in settings.json (context_servers key)",
                 "detected": zed_detected,
                 "badge": "Detected" if zed_detected else "Available",
             },
             "agents": {
                 "name": "Antigravity & Universal AI Agents",
-                "desc": "Generates AGENTS.md and GEMINI.md (Copilot, Roo, Cline, Aider)",
+                "desc": "Configures ~/.gemini/config/mcp_config.json and rules",
                 "detected": agents_detected,
                 "badge": "Recommended",
             },
         }
 
     def detect_active_ide(self) -> Optional[str]:
-        """Detect the exact IDE hosting the current terminal session, or project marker."""
+        """Detect the exact IDE hosting the current terminal session, or project marker.
+        
+        Detection order:
+        1. Environment signals first (CURSOR_TRACE_ID, WINDSURF_VERSION, ANTIGRAVITY_AGENT, VSCODE_PID, ZED_TERM, CLAUDE_CODE).
+        2. Project marker files: if both .cursor/.cursorrules and .vscode exist, prefer Cursor.
+        3. Never use 'code' in cwd heuristic.
+        4. With no signals, return None (do not guess VS Code or agents).
+        """
         env = os.environ
         term = env.get("TERM_PROGRAM", "").lower()
-        cwd = env.get("VSCODE_CWD", "").lower()
-        ipc = env.get("VSCODE_GIT_IPC_HANDLE", "").lower()
 
-        # 1. Cursor terminal
-        if (
-            "cursor" in term
-            or "cursor" in cwd
-            or "cursor" in ipc
-            or "CURSOR_TRACE_ID" in env
-            or "CURSOR_VERSION" in env
-        ):
+        # 1. Cursor terminal (env signals)
+        if "CURSOR_TRACE_ID" in env or "CURSOR_VERSION" in env or term == "cursor":
             return "cursor"
 
-        # 2. Windsurf terminal
-        if (
-            "windsurf" in term
-            or "windsurf" in cwd
-            or "windsurf" in ipc
-            or "WINDSURF_VERSION" in env
-        ):
+        # 2. Windsurf terminal (env signals)
+        if "WINDSURF_VERSION" in env or term == "windsurf":
             return "windsurf"
 
-        # 3. Antigravity IDE terminal
-        if "ANTIGRAVITY_AGENT" in env or "antigravity" in cwd:
+        # 3. Antigravity IDE terminal (VS Code fork - must precede VS Code checks)
+        if "ANTIGRAVITY_AGENT" in env or "ANTIGRAVITY_VSCODE_HOST" in env:
             return "agents"
 
-        # 4. VS Code terminal
-        if term == "vscode" or "VSCODE_PID" in env or "microsoft vs code" in cwd or "code" in cwd:
-            return "vscode"
-
-        # 5. Zed terminal
-        if "zed" in term or "ZED_TERM" in env:
+        # 4. Zed terminal
+        if "ZED_TERM" in env or term == "zed":
             return "zed"
 
-        # 6. Claude Code terminal
+        # 5. Claude Code terminal
         if "CLAUDE_CODE" in env or "CLAUDE_PROJECT_DIR" in env:
             return "claude"
 
-        # 7. Project-level marker files
-        if (self.project_root / ".vscode").exists():
+        # 6. VS Code terminal (checked AFTER Cursor, Windsurf, and Antigravity forks)
+        if "VSCODE_PID" in env or term == "vscode":
             return "vscode"
+
+        # 7. Project-level marker files
+        # When both .cursor/.cursorrules and .vscode exist, prefer Cursor
         if (self.project_root / ".cursor").exists() or (self.project_root / ".cursorrules").exists():
             return "cursor"
+        if (self.project_root / ".vscode").exists():
+            return "vscode"
         if (self.project_root / ".windsurf").exists() or (self.project_root / ".windsurfrules").exists():
             return "windsurf"
         if (self.project_root / "CLAUDE.md").exists():
@@ -410,15 +416,13 @@ class LearnLoopIntegrator:
     def detect_ide(self) -> List[str]:
         """Detect the specific active IDE for this terminal or project.
         
-        Returns only the active IDE to avoid polluting projects with configs
-        for editors the user is not actively working in.
+        Returns only the active IDE, or an empty list if no signals were detected.
         """
         active = self.detect_active_ide()
         if active:
             return [active]
-        return ["agents"]
+        return []
 
-    
     @staticmethod
     def _resolve_command() -> str:
         """Resolve the safest executable command or path for the MCP server across OS platforms."""
@@ -447,49 +451,114 @@ class LearnLoopIntegrator:
         return "learnloop"
 
     def get_mcp_config(self, ide: str) -> Dict[str, Any]:
-        """Get MCP configuration for specific IDE."""
+        """Get exact stdio MCP configuration schema for a specific IDE.
+        
+        Enforces one transport (stdio only, 'learnloop serve') and one schema per host.
+        Never builds hybrid objects mixing command with url.
+        """
         cmd = self._resolve_command()
-        base_url = "http://127.0.0.1:8765"
-        
-        server_def: Dict[str, Any] = {
-            "command": cmd,
-            "args": ["serve"],
-        }
-        
-        if ide in ("vscode", "cline", "roo"):
-            server_def["type"] = "streamable-http"
-            server_def["url"] = f"{base_url}/mcp"
-        elif ide in ("cursor", "claude"):
-            server_def["url"] = f"{base_url}/sse"
-        elif ide == "windsurf":
-            server_def["serverUrl"] = f"{base_url}/mcp"
-        else:
-            server_def["url"] = f"{base_url}/mcp"
 
-        return {
-            "mcpServers": {
-                "learnloop": server_def
+        if ide == "vscode":
+            # VS Code Copilot mcp.json format: key is 'servers', type is 'stdio'
+            return {
+                "servers": {
+                    "learnloop": {
+                        "type": "stdio",
+                        "command": cmd,
+                        "args": ["serve"],
+                    }
+                }
             }
-        }
-    
+        elif ide == "zed":
+            # Zed settings.json format: key is 'context_servers', nested command object
+            return {
+                "context_servers": {
+                    "learnloop": {
+                        "command": {
+                            "path": cmd,
+                            "args": ["serve"],
+                        }
+                    }
+                }
+            }
+        else:
+            # Cursor, Claude Desktop, Windsurf, Antigravity, Cline, Roo: key is 'mcpServers', flat stdio
+            return {
+                "mcpServers": {
+                    "learnloop": {
+                        "command": cmd,
+                        "args": ["serve"],
+                    }
+                }
+            }
+
     CANONICAL_RULES: str = """## LearnLoop (learning companion)
 
-You are working with a learner who builds projects with AI and must be confident explaining each project. LearnLoop uses 4 domain-clustered MCP tools (`project_id` is automatically resolved):
+You are paired with a learner who builds with AI and must be able to defend their codebase. Follow these in-chat rules:
 
-1. **Active Coding** (`track_intent`):
-   - Before implementing meaningful work: call `track_intent(action="start_session", summary="...", files=[...])`.
-   - When choosing between real technical alternatives: call `track_intent(action="log_decision", choice="...", alternatives=[...], tradeoffs="...")`.
-   - After commits: call `track_intent(action="reconcile")`. NEVER log what you merely "did" as learning; git commits are the proof.
-2. **Spaced Repetition & Catch-up** (`manage_reviews`):
-   - At session start: call `manage_reviews(action="briefing")` for a calm catch-up briefing.
-   - For reviews/interview prep: call `manage_reviews(action="due")`, ask ONE question at a time, and record outcomes with `manage_reviews(action="record", ...)`.
-3. **Knowledge Catalog** (`manage_knowledge`):
-   - When creating a component or fixing a subtle bug: call `manage_knowledge(action="register", key="...", title="...", kind="...", band="...", files=[...], summary="...")`.
-   - To inspect concepts: call `manage_knowledge(action="list")` (compact by default).
-4. **Codebase Exploration** (`explore_project`):
-   - For codebase walkthroughs or onboarding: call `explore_project(action="tour")`. Walk bands in strict order (Basic -> Intermediate -> Advanced). At the end of each band, pause and prompt ONE targeted reflective question grounded in the code just covered. If the learner answers, call `manage_knowledge(action="explain", key=..., learner_text=..., score=...)`; if they say "continue" or "skip", advance immediately.
-   - When introducing new technologies: call `explore_project(action="add_fact", ...)` with a verified technical insight.
+1. **Before implementing meaningful work**: call `track_intent(action="start_session", summary="...", files=[...])`.
+2. **When choosing among real technical alternatives**: call `track_intent(action="log_decision", choice="...", alternatives=[...], tradeoffs="...")`.
+3. **After creating a component or fixing a subtle bug**: call `manage_knowledge(action="register", key="...", title="...", kind="...", band="...", files=[...], summary="...")`.
+4. **When the user asks for a tour, review, or interview**: call the corresponding MCP prompt or matching tool (`explore_project`, `manage_reviews`); never invent a parallel protocol.
+5. **Never grade an explain-back without a stored user answer**: call `manage_knowledge(action="prompt")` to ask, wait for `manage_knowledge(action="answer")`, then grade via `manage_knowledge(action="explain")`.
+6. **One concept per question**: never ask compound or multi-part questions during review or interview.
+7. **Ground truth in code**: external claims (e.g. third-party SLAs) are general knowledge, not from this repo, and must never drive scores.
+8. **Authoritative Guide**: read MCP resource `learnloop://instructions/current` or call `explore_project(action="guidance")`.
 """
+
+    HOST_CAPABILITY_SUPPORT: dict[str, dict[str, str]] = {
+        "cursor": {
+            "mcp": "verified on a real machine",
+            "rules": "schema-verified only",
+            "hook": "schema-unverified",
+        },
+        "vscode": {
+            "mcp": "schema-verified only",
+            "rules": "unsupported",
+            "hook": "unsupported",
+        },
+        "claude": {
+            "mcp": "schema-verified only",
+            "rules": "schema-verified only",
+            "hook": "schema-verified only",
+        },
+        "windsurf": {
+            "mcp": "schema-verified only",
+            "rules": "schema-verified only",
+            "hook": "unsupported",
+        },
+        "zed": {
+            "mcp": "schema-verified only",
+            "rules": "schema-verified only",
+            "hook": "unsupported",
+        },
+        "agents": {
+            "mcp": "schema-verified only",
+            "rules": "unsupported",
+            "hook": "unsupported",
+        },
+        "cline": {
+            "mcp": "schema-verified only",
+            "rules": "unsupported",
+            "hook": "unsupported",
+        },
+        "roo": {
+            "mcp": "schema-verified only",
+            "rules": "unsupported",
+            "hook": "unsupported",
+        },
+    }
+
+    HOST_SUPPORT_LEVELS: dict[str, str] = {
+        "cursor": "verified on a real machine",
+        "vscode": "schema-verified only",
+        "claude": "schema-verified only",
+        "windsurf": "schema-verified only",
+        "zed": "schema-verified only",
+        "agents": "schema-verified only",
+        "cline": "schema-verified only",
+        "roo": "schema-verified only",
+    }
 
     def generate_rules_content(self, ide: str = "generic") -> str:
         """Generate canonical LearnLoop rule content."""
@@ -498,7 +567,7 @@ You are working with a learner who builds projects with AI and must be confident
     def generate_copilot_instructions_content(self) -> str:
         """Generate VS Code Copilot instructions markdown with applyTo frontmatter."""
         return f"---\napplyTo: \"**\"\n---\n\n{self.CANONICAL_RULES.strip()}\n"
-    
+
     def integrate_ide(self, ide: str, force: bool = False) -> bool:
         """Integrate LearnLoop with specific IDE."""
         self._log(f"Integrating with {ide.upper()}...")
@@ -517,20 +586,18 @@ You are working with a learner who builds projects with AI and must be confident
         
         if ide == "vscode":
             return self._integrate_vscode(force)
+
+        if ide == "zed":
+            return self._integrate_zed(force)
         
-        # Get config paths for json-based IDEs (zed, any)
         config_paths = self.ide_configs.get(ide, [])
-        
         for config_path in config_paths:
             if not config_path.parent.exists():
                 config_path.parent.mkdir(parents=True, exist_ok=True)
-            
-            if ide == "zed":
-                success = self._integrate_json_config(config_path, ide, force)
-            elif ide == "any":
+            if ide == "any":
                 success = self._integrate_generic_rules(config_path, force)
             else:
-                success = False
+                success = self._integrate_json_config(config_path, ide, force)
             
             if success:
                 self.integrated_paths.append(config_path)
@@ -541,47 +608,26 @@ You are working with a learner who builds projects with AI and must be confident
         return False
 
     def _integrate_vscode(self, force: bool) -> bool:
-        """Integrate VS Code settings and MCP configuration."""
-        copilot_rules = self.generate_copilot_instructions_content()
-
+        """Integrate VS Code MCP configuration (mcp.json, servers key)."""
         if self.in_repo:
-            settings_path = self.project_root / ".vscode" / "settings.json"
-            self._integrate_json_config(settings_path, "vscode", force)
-            try:
-                cfg = json.loads(settings_path.read_text(encoding="utf-8"))
-                locs = cfg.get("chat.instructionsFilesLocations", {})
-                if not isinstance(locs, dict):
-                    locs = {}
-                locs[".github/instructions"] = True
-                cfg["chat.instructionsFilesLocations"] = locs
-                settings_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-            except Exception:
-                pass
-            self.integrated_paths.append(settings_path)
-            self._log(f"  ✅ Integrated in-repo: {settings_path}")
-
+            # In-repo mode: .vscode/mcp.json (servers key) and .github/copilot-instructions.md
             mcp_path = self.project_root / ".vscode" / "mcp.json"
             try:
                 self._integrate_json_config(mcp_path, "vscode", force)
                 self.integrated_paths.append(mcp_path)
-                self._log(f"  ✅ Integrated in-repo: {mcp_path}")
-            except Exception:
-                pass
+                self._log(f"  ✅ Integrated in-repo MCP: {mcp_path}")
+            except Exception as exc:
+                self._log(f"  ⚠️ Could not write in-repo VS Code MCP: {exc}")
 
-            # In-repo Copilot instructions: .github/copilot-instructions.md and .github/instructions/learnloop.instructions.md
             in_repo_copilot = self.project_root / ".github" / "copilot-instructions.md"
             self._write_rule_file(in_repo_copilot, self.CANONICAL_RULES.strip(), force)
             self.integrated_paths.append(in_repo_copilot)
-
-            in_repo_inst = self.project_root / ".github" / "instructions" / "learnloop.instructions.md"
-            self._write_rule_file(in_repo_inst, copilot_rules, force)
-            self.integrated_paths.append(in_repo_inst)
             return True
 
-        # Ghost Mode (Zero Workspace Pollution): write to global user profile
-        user_settings_paths = self._get_vscode_user_settings_paths()
-        target_path = user_settings_paths[0]
-        for p in user_settings_paths:
+        # Ghost Mode: Write to global user mcp.json (NOT settings.json)
+        user_mcp_paths = self._get_vscode_user_mcp_paths()
+        target_path = user_mcp_paths[0]
+        for p in user_mcp_paths:
             if p.exists() or p.parent.exists():
                 target_path = p
                 break
@@ -590,50 +636,30 @@ You are working with a learner who builds projects with AI and must be confident
         try:
             target_path.parent.mkdir(parents=True, exist_ok=True)
             self._integrate_json_config(target_path, "vscode", force)
-            self._integrate_vscode_copilot_settings(target_path)
             self.integrated_paths.append(target_path)
-            self._log(f"  ✅ Integrated global user config (Ghost Mode): {target_path}")
+            self._log(f"  ✅ Integrated global user MCP (Ghost Mode): {target_path}")
             success = True
         except Exception as exc:
-            self._log(f"  ⚠️ Could not write to VS Code user settings {target_path}: {exc}")
-
-        # Ghost Mode: Write native global VS Code Copilot instruction files
-        copilot_inst = self._get_vscode_copilot_instructions_path()
-        try:
-            copilot_inst.parent.mkdir(parents=True, exist_ok=True)
-            copilot_inst.write_text(copilot_rules, encoding="utf-8")
-            self.integrated_paths.append(copilot_inst)
-            self._log(f"  ✅ Integrated global Copilot instructions (Ghost Mode): {copilot_inst}")
-            success = True
-        except Exception as exc:
-            self._log(f"  ⚠️ Could not write Copilot instructions to {copilot_inst}: {exc}")
-
-        learnloop_inst = self._get_vscode_learnloop_instructions_path()
-        try:
-            learnloop_inst.parent.mkdir(parents=True, exist_ok=True)
-            learnloop_inst.write_text(copilot_rules, encoding="utf-8")
-            self.integrated_paths.append(learnloop_inst)
-            self._log(f"  ✅ Integrated global LearnLoop instructions: {learnloop_inst}")
-            success = True
-        except Exception as exc:
-            self._log(f"  ⚠️ Could not write LearnLoop instructions to {learnloop_inst}: {exc}")
+            self._log(f"  ⚠️ Could not write to VS Code user mcp.json {target_path}: {exc}")
 
         # Also configure Cline / Roo global MCP if those extensions are present
         for cline_p in self._get_vscode_cline_mcp_paths():
             if cline_p.parent.exists():
                 try:
-                    self._integrate_json_config(cline_p, "vscode", force)
+                    self._integrate_json_config(cline_p, "cline", force)
                     self.integrated_paths.append(cline_p)
                     self._log(f"  ✅ Integrated global Cline/Roo MCP: {cline_p}")
                     success = True
                 except Exception:
                     pass
 
-        self._log("  💡 Tip: VS Code interacts with MCP via host extensions (GitHub Copilot, Cline, or Roo Code).")
+        # Honest Ghost Mode notice: VS Code Copilot has no user-level instruction file
+        self._log("  ℹ️  Notice: VS Code Copilot has no user-level instruction file. MCP server was installed in user mcp.json.")
+        self._log("     To install companion rules for Copilot chat, re-run with: learnloop init --ide vscode --in-repo")
         return success
 
     def _integrate_agents_rules(self, force: bool) -> bool:
-        """Integrate universal agent rules (AGENTS.md, GEMINI.md, and Antigravity)."""
+        """Integrate universal agent rules (AGENTS.md, GEMINI.md) and Antigravity MCP config."""
         rules = self.generate_rules_content("agents")
         if self.in_repo:
             for filename in ("AGENTS.md", "GEMINI.md"):
@@ -642,23 +668,103 @@ You are working with a learner who builds projects with AI and must be confident
                 self.integrated_paths.append(p)
             return True
 
-        # Ghost Mode: Store rules in real global agent directories without repository pollution
+        # Ghost Mode: Antigravity MCP config (~/.gemini/config/mcp_config.json)
+        # Antigravity ghost writes happen only if ~/.gemini already exists
+        gemini_dir = Path.home() / ".gemini"
         success = False
-        for p in self._get_agents_global_rule_paths():
+        if gemini_dir.exists():
+            ag_mcp = self._get_antigravity_global_config_path()
             try:
-                if ".gemini" in str(p):
-                    parent_tool = Path.home() / ".gemini"
-                    if not parent_tool.exists():
-                        continue
-                p.parent.mkdir(parents=True, exist_ok=True)
-                self._write_rule_file(p, rules, force)
-                self.integrated_paths.append(p)
-                self._log(f"  ✅ Stored universal agent instructions (Ghost Mode): {p}")
+                ag_mcp.parent.mkdir(parents=True, exist_ok=True)
+                self._integrate_json_config(ag_mcp, "agents", force)
+                self.integrated_paths.append(ag_mcp)
+                self._log(f"  ✅ Integrated global Antigravity MCP config: {ag_mcp}")
                 success = True
             except Exception as exc:
-                self._log(f"  ⚠️ Could not write agent rules to {p}: {exc}")
+                self._log(f"  ⚠️ Could not write Antigravity MCP config to {ag_mcp}: {exc}")
+
+            # Notice: Antigravity loads rules only from project files or plugins
+            self._log("  ℹ️  Notice: Antigravity loads rules only from project files (GEMINI.md, AGENTS.md, .agents/rules) or installed plugins.")
+            self._log("     Global rules in ~/.gemini/antigravity/rules are not loaded by Antigravity.")
+            self._log("     To install companion rules for Antigravity, re-run with: learnloop init --ide agents --in-repo")
+        else:
+            self._log("  ℹ️  Skipped Antigravity ghost config: ~/.gemini does not exist")
 
         return success
+
+    def _integrate_claude_hook(self, force: bool = False) -> bool:
+        """Integrate Claude Code SessionStart lifecycle hook.
+        
+        Verified against Claude Code documentation: https://docs.anthropic.com/en/docs/claude-code/hooks
+        Schema:
+        {
+          "hooks": {
+            "SessionStart": [
+              {
+                "matcher": "startup|resume",
+                "hooks": [
+                  {
+                    "type": "command",
+                    "command": "learnloop briefing --brief"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+        Preserves existing settings and hooks.
+        """
+        settings_path = self.project_root / ".claude" / "settings.json" if self.in_repo else self._get_claude_global_settings_path()
+        try:
+            data = {}
+            if settings_path.exists() and not force:
+                try:
+                    data = json.loads(settings_path.read_text(encoding="utf-8"))
+                except Exception:
+                    data = {}
+
+            if not isinstance(data, dict):
+                data = {}
+
+            if "hooks" not in data or not isinstance(data["hooks"], dict):
+                data["hooks"] = {}
+
+            session_start = data["hooks"].get("SessionStart")
+            if not isinstance(session_start, list):
+                session_start = []
+
+            cmd_bin = self._resolve_command()
+            cmd_target = f'"{cmd_bin}" briefing --brief' if " " in cmd_bin else f"{cmd_bin} briefing --brief"
+            exists = False
+            for entry in session_start:
+                if isinstance(entry, dict) and entry.get("matcher") == "startup|resume":
+                    subhooks = entry.get("hooks", [])
+                    if isinstance(subhooks, list):
+                        if any(isinstance(sh, dict) and "briefing --brief" in str(sh.get("command", "")) for sh in subhooks):
+                            exists = True
+                            break
+
+            if not exists:
+                session_start.append({
+                    "matcher": "startup|resume",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": cmd_target
+                        }
+                    ]
+                })
+
+            data["hooks"]["SessionStart"] = session_start
+
+            settings_path.parent.mkdir(parents=True, exist_ok=True)
+            settings_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            self.integrated_paths.append(settings_path)
+            self._log(f"  ✅ Integrated Claude Code SessionStart hook: {settings_path}")
+            return True
+        except Exception as exc:
+            self._log(f"  ⚠️ Could not write Claude Code hook to {settings_path}: {exc}")
+            return False
 
     def _integrate_claude(self, force: bool) -> bool:
         """Integrate Claude Desktop global config and project/global CLAUDE.md."""
@@ -667,6 +773,8 @@ You are working with a learner who builds projects with AI and must be confident
             p = self.project_root / "CLAUDE.md"
             self._write_rule_file(p, rules, force)
             self.integrated_paths.append(p)
+            self._integrate_claude_hook(force)
+            return True
 
         # Global Claude Desktop app config
         desktop_cfg = self._get_claude_desktop_config_path()
@@ -692,10 +800,75 @@ You are working with a learner who builds projects with AI and must be confident
         except Exception as exc:
             self._log(f"  ⚠️ Could not write Claude global rules: {exc}")
 
+        # Ghost Mode: Integrate SessionStart lifecycle hook into ~/.claude/settings.json
+        if self._integrate_claude_hook(force):
+            success = True
+
         return success
 
+    def _integrate_cursor_hook(self, force: bool = False) -> bool:
+        """Integrate Cursor agent sessionStart lifecycle hook.
+        
+        Verified against Cursor documentation: https://docs.cursor.com/agent/hooks
+        Schema:
+        {
+          "version": 1,
+          "hooks": {
+            "sessionStart": [
+              {
+                "command": "learnloop briefing --brief --json"
+              }
+            ]
+          }
+        }
+        Preserves existing hooks and configurations.
+        """
+        hook_path = self.project_root / ".cursor" / "hooks.json" if self.in_repo else self._get_cursor_global_hooks_path()
+        try:
+            data = {}
+            if hook_path.exists() and not force:
+                try:
+                    data = json.loads(hook_path.read_text(encoding="utf-8"))
+                except Exception:
+                    data = {}
+
+            if not isinstance(data, dict):
+                data = {}
+
+            if "version" not in data:
+                data["version"] = 1
+
+            if "hooks" not in data or not isinstance(data["hooks"], dict):
+                data["hooks"] = {}
+
+            session_start = data["hooks"].get("sessionStart")
+            if not isinstance(session_start, list):
+                session_start = []
+
+            cmd_bin = self._resolve_command()
+            cmd_target = f'"{cmd_bin}" briefing --brief --json' if " " in cmd_bin else f"{cmd_bin} briefing --brief --json"
+            exists = False
+            for entry in session_start:
+                if isinstance(entry, dict) and "briefing --brief" in str(entry.get("command", "")):
+                    entry["command"] = cmd_target
+                    exists = True
+                    break
+            if not exists:
+                session_start.append({"command": cmd_target})
+
+            data["hooks"]["sessionStart"] = session_start
+
+            hook_path.parent.mkdir(parents=True, exist_ok=True)
+            hook_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            self.integrated_paths.append(hook_path)
+            self._log(f"  ✅ Integrated Cursor sessionStart hook: {hook_path}")
+            return True
+        except Exception as exc:
+            self._log(f"  ⚠️ Could not write Cursor sessionStart hook to {hook_path}: {exc}")
+            return False
+
     def _integrate_cursor(self, force: bool) -> bool:
-        """Integrate Cursor rules and MCP."""
+        """Integrate Cursor rules, MCP and lifecycle hooks."""
         rules = self.generate_rules_content("cursor")
         if self.in_repo:
             p = self.project_root / ".cursorrules"
@@ -708,6 +881,7 @@ You are working with a learner who builds projects with AI and must be confident
                 self.integrated_paths.append(cursor_mcp)
             except Exception:
                 pass
+            self._integrate_cursor_hook(force)
             return True
 
         # Ghost Mode: Configure global user-level Cursor MCP
@@ -739,6 +913,10 @@ alwaysApply: true
             success = True
         except Exception as exc:
             self._log(f"  ⚠️ Could not write Cursor global rules: {exc}")
+
+        # Ghost Mode: Integrate sessionStart lifecycle hook into ~/.cursor/hooks.json
+        if self._integrate_cursor_hook(force):
+            success = True
 
         return success
 
@@ -783,6 +961,23 @@ alwaysApply: true
 
         return success
 
+    def _integrate_zed(self, force: bool) -> bool:
+        """Integrate Zed MCP configuration (settings.json, context_servers key)."""
+        if self.in_repo:
+            zed_path = self.project_root / ".zed" / "settings.json"
+            success = self._integrate_json_config(zed_path, "zed", force)
+            if success:
+                self.integrated_paths.append(zed_path)
+                self._log(f"  ✅ Integrated in-repo Zed MCP: {zed_path}")
+            return success
+
+        zed_path = self._get_zed_global_config_path()
+        success = self._integrate_json_config(zed_path, "zed", force)
+        if success:
+            self.integrated_paths.append(zed_path)
+            self._log(f"  ✅ Integrated global Zed MCP (Ghost Mode): {zed_path}")
+        return success
+
     def _write_rule_file(self, path: Path, content: str, force: bool) -> bool:
         if path.exists() and not force:
             try:
@@ -800,7 +995,7 @@ alwaysApply: true
         return True
     
     def _integrate_json_config(self, config_path: Path, ide: str, force: bool) -> bool:
-        """Integrate with JSON-based config (VS Code, Zed, Claude, Cursor)."""
+        """Integrate with JSON-based config (VS Code, Zed, Claude, Cursor, Antigravity)."""
         config = {}
         if config_path.exists() and not force:
             try:
@@ -809,14 +1004,13 @@ alwaysApply: true
                 self._log(f"  ⚠️  Config file corrupt, overwriting: {config_path}")
         
         mcp_config = self.get_mcp_config(ide)
+        root_key = list(mcp_config.keys())[0]
         
-        # Merge MCP config
-        if "mcpServers" not in config:
-            config["mcpServers"] = {}
+        if root_key not in config or not isinstance(config[root_key], dict):
+            config[root_key] = {}
         
-        config["mcpServers"].update(mcp_config["mcpServers"])
+        config[root_key].update(mcp_config[root_key])
         
-        # Write config
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
         return True
@@ -838,15 +1032,11 @@ alwaysApply: true
             data = json.loads(content)
             modified = False
 
-            if "mcpServers" in data and isinstance(data["mcpServers"], dict):
-                if "learnloop" in data["mcpServers"]:
-                    del data["mcpServers"]["learnloop"]
-                    modified = True
-
-            if "context_servers" in data and isinstance(data["context_servers"], dict):
-                if "learnloop" in data["context_servers"]:
-                    del data["context_servers"]["learnloop"]
-                    modified = True
+            for key in ("mcpServers", "servers", "context_servers"):
+                if key in data and isinstance(data[key], dict):
+                    if "learnloop" in data[key]:
+                        del data[key]["learnloop"]
+                        modified = True
 
             if modified:
                 config_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
@@ -893,12 +1083,111 @@ alwaysApply: true
         except Exception:
             return False
 
+    def _uninstall_cursor_hooks(self) -> List[Path]:
+        """Remove LearnLoop briefing hook from Cursor hooks.json without touching other user hooks."""
+        cleaned = []
+        paths = [
+            self.project_root / ".cursor" / "hooks.json",
+            self._get_cursor_global_hooks_path(),
+        ]
+        cmd_target = "learnloop briefing --brief"
+        for p in paths:
+            try:
+                if not p.exists():
+                    continue
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if not isinstance(data, dict) or "hooks" not in data or not isinstance(data["hooks"], dict):
+                    continue
+                hooks = data["hooks"]
+                session_start = hooks.get("sessionStart")
+                if isinstance(session_start, list):
+                    filtered = [
+                        h for h in session_start
+                        if not (isinstance(h, dict) and "briefing --brief" in str(h.get("command", "")))
+                    ]
+                    if len(filtered) != len(session_start):
+                        if filtered:
+                            hooks["sessionStart"] = filtered
+                        else:
+                            del hooks["sessionStart"]
+
+                        other_keys = [k for k in data.keys() if k not in ("version", "hooks")]
+                        if not hooks and not other_keys:
+                            p.unlink(missing_ok=True)
+                            if p.parent.exists() and not any(p.parent.iterdir()):
+                                try:
+                                    p.parent.rmdir()
+                                except Exception:
+                                    pass
+                        else:
+                            p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                        cleaned.append(p)
+            except Exception:
+                pass
+        return cleaned
+
+    def _uninstall_claude_hooks(self) -> List[Path]:
+        """Remove LearnLoop briefing hook from Claude settings.json without touching other user settings."""
+        cleaned = []
+        paths = [
+            self.project_root / ".claude" / "settings.json",
+            self._get_claude_global_settings_path(),
+        ]
+        cmd_target = "learnloop briefing --brief"
+        for p in paths:
+            try:
+                if not p.exists():
+                    continue
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if not isinstance(data, dict) or "hooks" not in data or not isinstance(data["hooks"], dict):
+                    continue
+                hooks = data["hooks"]
+                session_start = hooks.get("SessionStart")
+                if isinstance(session_start, list):
+                    filtered = []
+                    modified = False
+                    for entry in session_start:
+                        if isinstance(entry, dict) and entry.get("matcher") == "startup|resume":
+                            subhooks = entry.get("hooks", [])
+                            if isinstance(subhooks, list):
+                                rem = [
+                                    sh for sh in subhooks
+                                    if not (isinstance(sh, dict) and "briefing --brief" in str(sh.get("command", "")))
+                                ]
+                                if len(rem) != len(subhooks):
+                                    modified = True
+                                    if rem:
+                                        filtered.append({**entry, "hooks": rem})
+                                    continue
+                        filtered.append(entry)
+
+                    if modified:
+                        if filtered:
+                            hooks["SessionStart"] = filtered
+                        else:
+                            del hooks["SessionStart"]
+
+                        other_keys = [k for k in data.keys() if k != "hooks"]
+                        if not hooks and not other_keys:
+                            p.unlink(missing_ok=True)
+                            if p.parent.exists() and not any(p.parent.iterdir()):
+                                try:
+                                    p.parent.rmdir()
+                                except Exception:
+                                    pass
+                        else:
+                            p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                        cleaned.append(p)
+            except Exception:
+                pass
+        return cleaned
+
     def uninstall_ide(self, ide: str) -> List[Path]:
         """Safely remove LearnLoop MCP configuration and rules for a specific IDE."""
         cleaned_paths = []
         if ide == "vscode":
             if self.in_repo:
-                for p in (self.project_root / ".vscode" / "settings.json", self.project_root / ".vscode" / "mcp.json"):
+                for p in (self.project_root / ".vscode" / "mcp.json", self.project_root / ".vscode" / "settings.json"):
                     if self._uninstall_from_json(p):
                         cleaned_paths.append(p)
                 in_repo_copilot = self.project_root / ".github" / "copilot-instructions.md"
@@ -911,6 +1200,9 @@ alwaysApply: true
                         cleaned_paths.append(in_repo_inst)
                     except Exception:
                         pass
+            for p in self._get_vscode_user_mcp_paths():
+                if self._uninstall_from_json(p):
+                    cleaned_paths.append(p)
             for p in self._get_vscode_user_settings_paths():
                 mcp_cleaned = self._uninstall_from_json(p)
                 locs_cleaned = self._uninstall_vscode_copilot_locations(p)
@@ -927,14 +1219,6 @@ alwaysApply: true
                     cleaned_paths.append(copilot_inst)
                     if copilot_inst.parent.exists() and not any(copilot_inst.parent.iterdir()):
                         copilot_inst.parent.rmdir()
-                except Exception:
-                    pass
-
-            learnloop_inst = self._get_vscode_learnloop_instructions_path()
-            if learnloop_inst.exists():
-                try:
-                    learnloop_inst.unlink()
-                    cleaned_paths.append(learnloop_inst)
                 except Exception:
                     pass
 
@@ -959,6 +1243,7 @@ alwaysApply: true
             p_cursor_home = Path.home() / ".cursorrules"
             if self._strip_rule_file(p_cursor_home):
                 cleaned_paths.append(p_cursor_home)
+            cleaned_paths.extend(self._uninstall_cursor_hooks())
 
         elif ide == "windsurf":
             if self.in_repo:
@@ -986,6 +1271,7 @@ alwaysApply: true
             p_claude_rules = self._get_claude_global_rules_path()
             if self._strip_rule_file(p_claude_rules):
                 cleaned_paths.append(p_claude_rules)
+            cleaned_paths.extend(self._uninstall_claude_hooks())
 
         elif ide == "zed":
             if self.in_repo:
@@ -1002,6 +1288,9 @@ alwaysApply: true
                     p = self.project_root / fn
                     if self._strip_rule_file(p):
                         cleaned_paths.append(p)
+            ag_mcp = self._get_antigravity_global_config_path()
+            if self._uninstall_from_json(ag_mcp):
+                cleaned_paths.append(ag_mcp)
             for p_global in self._get_agents_global_rule_paths():
                 if self._strip_rule_file(p_global):
                     cleaned_paths.append(p_global)
@@ -1058,12 +1347,20 @@ alwaysApply: true
         # Detect IDEs
         if parsed_args.ide == "auto":
             detected_ides = self.detect_ide()
+            if not detected_ides:
+                self._log("couldn't detect IDE; pass --ide")
+                return {
+                    "success": False,
+                    "detected_ides": [],
+                    "integrated_paths": [],
+                    "error": "couldn't detect IDE; pass --ide",
+                }
             if not self.quiet:
                 ide_label = "IDE" if len(detected_ides) == 1 else "IDEs"
                 print(f"📋 Detected {ide_label}: {', '.join(detected_ides)}")
             ides_to_integrate = detected_ides
         elif parsed_args.ide == "all":
-            ides_to_integrate = list(self.ide_configs.keys())
+            ides_to_integrate = [k for k in self.ide_configs.keys() if k != "any"]
         else:
             ides_to_integrate = [parsed_args.ide]
 
@@ -1091,5 +1388,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-

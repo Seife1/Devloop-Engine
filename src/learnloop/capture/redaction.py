@@ -29,6 +29,16 @@ IGNORED_GLOBS = (
     "*.sqlite",
     "*.db",
     ".learn/*",
+    ".git",
+    ".git/*",
+    ".pytest_cache",
+    ".pytest_cache/*",
+    "__pycache__",
+    "__pycache__/*",
+    "venv",
+    "venv/*",
+    ".venv",
+    ".venv/*",
     "node_modules/*",
     "node_modules",
 )
@@ -51,7 +61,13 @@ def redact(text: str) -> str:
     return text
 
 
+IGNORED_SEGMENTS = frozenset({".git", "node_modules", ".learn", "venv", ".venv", "__pycache__", ".pytest_cache"})
+
+
 def is_ignored(path: str) -> bool:
     norm = path.replace("\\", "/")
-    name = norm.rsplit("/", 1)[-1]
+    segments = norm.split("/")
+    if any(s in IGNORED_SEGMENTS for s in segments):
+        return True
+    name = segments[-1]
     return any(fnmatch.fnmatch(norm, g) or fnmatch.fnmatch(name, g) for g in IGNORED_GLOBS)

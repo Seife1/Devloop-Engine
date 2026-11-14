@@ -37,7 +37,7 @@ def test_detect_topology_native():
         assert topo["is_ssh"] is False
         assert topo["port"] == DEFAULT_PORT
         assert topo["mcp_url"] == f"http://127.0.0.1:{DEFAULT_PORT}/mcp"
-        assert topo["sse_url"] == f"http://127.0.0.1:{DEFAULT_PORT}/sse"
+        assert topo["local_url"] == f"http://127.0.0.1:{DEFAULT_PORT}"
         assert topo["forward_cmd"] is None
 
 
@@ -88,34 +88,35 @@ def test_probe_endpoint_success():
     health_payload = json.dumps({
         "status": "healthy",
         "database": {"status": "healthy"},
-        "tools_available": 4
+        "tools_available": 4,
+        "tools": ["track_intent", "manage_reviews", "manage_knowledge", "explore_project"],
     }).encode("utf-8")
 
-    tools_payload = json.dumps({
+    mcp_init_payload = json.dumps({
         "jsonrpc": "2.0",
+        "id": 1,
         "result": {
-            "tools": [
-                {"name": "track_intent"},
-                {"name": "manage_reviews"},
-                {"name": "manage_knowledge"},
-                {"name": "explore_project"},
-            ]
-        }
+            "serverInfo": {"name": "learnloop", "version": "1.30.0"},
+            "capabilities": {},
+        },
     }).encode("utf-8")
 
     def mock_urlopen(req, timeout=1.0):
         url = req.full_url if hasattr(req, "full_url") else str(req)
         mock = MagicMock()
+        mock.status = 200
         mock.__enter__.return_value = mock
         if "/health" in url:
             mock.read.return_value = health_payload
-        elif "/mcp/v1/tools" in url:
-            mock.read.return_value = tools_payload
+        elif "/mcp" in url:
+            mock.read.return_value = mcp_init_payload
         return mock
 
     with patch("urllib.request.urlopen", side_effect=mock_urlopen):
         res = probe_endpoint("http://127.0.0.1:8765")
         assert res["reachable"] is True
+        assert res["daemon_up"] is True
+        assert res["mcp_ready"] is True
         assert res["status"] == "healthy"
         assert res["db_healthy"] is True
         assert "track_intent" in res["tools"]

@@ -35,7 +35,8 @@ def test_backfill_and_ingest_isolation(tmp_path: Path):
     _git(repo, "add", "recent_file.py")
     _git(repo, "commit", "-m", "commit 2: recent file")
 
-    # 2. Run backfill with limit=1 (so commit 1 is not in the last 1 commit log, but will be in tracked snapshot!)
+    # 2. Run backfill in in-repo mode (with .learn directory present)
+    (repo / ".learn").mkdir(parents=True)
     ret = cmd_backfill(repo, limit=1)
     assert ret == 0
 
@@ -101,3 +102,29 @@ def test_backfill_and_ingest_isolation(tmp_path: Path):
     assert item["files"] == ["old_file.py"]
 
     conn.close()
+
+
+def test_backfill_and_ingest_ghost_mode(tmp_path: Path):
+    from learnloop.config import get_workspace_storage_dir
+
+    repo = tmp_path / "ghost_repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "Tester")
+    _git(repo, "config", "user.email", "tester@example.com")
+
+    (repo / "file1.py").write_text("a = 1\n")
+    _git(repo, "add", "file1.py")
+    _git(repo, "commit", "-m", "commit 1")
+
+    # In ghost mode, repo has NO .learn directory
+    ret = cmd_backfill(repo, limit=1)
+    assert ret == 0
+    assert not (repo / ".learn").exists()
+
+    # Storage lands in ghost mode workspace storage
+    qdir = get_workspace_storage_dir(repo) / "queue"
+    assert qdir.exists()
+    q_files = list(qdir.glob("*.json"))
+    assert len(q_files) >= 1
+

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from learnloop.capture.skill_mapper import suggest_skills
@@ -39,13 +40,14 @@ def get_session_briefing(
     project_id: str,
     now: datetime | None = None,
     ingest: bool = True,
+    touch_briefing: bool = True,
 ) -> dict[str, Any]:
     """Generate a compact (< 3 KB) session-start briefing.
 
     - Ingests queue before computing if ingest=True.
     - Ignores origin='backfill' commits when counting new or unexplained commits.
     - Never outputs an "overdue" count or backlog number.
-    - Updates projects.last_briefing_at to now.
+    - Updates projects.last_briefing_at to now if touch_briefing=True.
     """
     if ingest:
         _auto_ingest(conn, project_id)
@@ -173,12 +175,36 @@ def get_session_briefing(
         "due": waiting_count,
     }
 
+    # 6. Defensibility items (verified mastery)
+    defensibility_items: list[dict[str, Any]] = []
+    try:
+        def_rows = conn.execute(
+            "SELECT item_key, item_title, quality, score, confidence, confidence_gap, model_name, grader, mastery_label "
+            "FROM latest_defensibility_view WHERE project_id=? ORDER BY graded_at DESC LIMIT 3",
+            (project_id,),
+        ).fetchall()
+        for r in def_rows:
+            defensibility_items.append({
+                "key": r["item_key"],
+                "title": r["item_title"],
+                "quality": r["quality"],
+                "score": r["score"],
+                "confidence": r["confidence"],
+                "confidence_gap": r["confidence_gap"],
+                "model_name": r["model_name"] or "unspecified",
+                "grader": r["grader"],
+                "mastery_label": r["mastery_label"],
+            })
+    except sqlite3.OperationalError:
+        pass
+
     # Update projects.last_briefing_at
-    conn.execute(
-        "UPDATE projects SET last_briefing_at=? WHERE id=?",
-        (now_s, project_id),
-    )
-    conn.commit()
+    if touch_briefing:
+        conn.execute(
+            "UPDATE projects SET last_briefing_at=? WHERE id=?",
+            (now_s, project_id),
+        )
+        conn.commit()
 
     briefing_payload: dict[str, Any] = {
         "project_id": project_id,
@@ -194,6 +220,7 @@ def get_session_briefing(
         },
         "due": due_items,
         "waiting": waiting_count,
+        "defensibility": defensibility_items,
         "suggested_next": suggested_next,
         "protocol": BRIEFING_PROTOCOL,
     }
@@ -206,3 +233,72 @@ def get_session_briefing(
         briefing_payload["protocol"] = briefing_payload["protocol"][:200]
 
     return briefing_payload
+
+
+def format_briefing_markdown(b: dict[str, Any]) -> str:
+    """Format session briefing as readable Markdown."""
+    changes = b.get("changes_since_briefing", {})
+    readiness = b.get("readiness", {})
+    headline = readiness.get("headline", "Learning progress tracked")
+    new_commits = changes.get("new_commits", 0)
+    unexplained = changes.get("unexplained_commits", 0)
+    stale = changes.get("stale_items_count", 0)
+    due = b.get("due", [])
+    waiting = b.get("waiting", 0)
+
+    action_map = {
+        "tour": "Ask AI in your IDE: 'Give me a tour of this project' (or run: learnloop concepts)",
+        "review": "Run 'learnloop review' to practice pending flashcards",
+        "explain-stale": "Ask AI in your IDE to explain recent codebase changes",
+        "nothing": "Keep coding! LearnLoop tracks your progress in the background.",
+    }
+    raw_action = str(b.get("suggested_next", "nothing"))
+    human_action = action_map.get(raw_action, f"Ask AI in your IDE: '{raw_action}'")
+
+    lines = [
+        "# LearnLoop Session Briefing",
+        "",
+        f"**Readiness:** {headline}",
+        "",
+        "## Recent Activity",
+        f"- **New commits:** {new_commits}",
+        f"- **Unexplained commits:** {unexplained}",
+        f"- **Stale items:** {stale}",
+        "",
+        "## Spaced Repetition",
+        f"- **Due for review:** {len(due)} (waiting: {waiting})",
+        "",
+        "## Suggested Next Action",
+        f"{human_action}",
+        "",
+        "> Overdue items are simply re-spaced; there is never an urgent backlog or penalty.",
+    ]
+
+    defensibility = b.get("defensibility", [])
+    if defensibility:
+        lines.extend([
+            "",
+            "## Verified Defensibility (Agent-Assessed)",
+        ])
+        for d in defensibility:
+            gap_str = f"gap: {d['confidence_gap']:+d}" if d.get("confidence_gap") is not None else "no rating"
+            lines.append(
+                f"- **{d['title']}** (`{d['key']}`): Quality {d['quality']}/5 • Mastery: {d['mastery_label']}\n"
+                f"  * Model: {d['model_name']} (self-reported)\n"
+                f"  * Calibration: Confidence {d.get('confidence', 'N/A')}/5 vs Quality {d['quality']}/5 ({gap_str})"
+            )
+
+    lines.append("")
+    return "\n".join(lines)
+
+
+def write_briefing_markdown(repo: Path, briefing: dict[str, Any]) -> Path:
+    """Write BRIEFING.md into the workspace data directory (in-repo or ghost)."""
+    from learnloop.config import get_workspace_storage_dir
+
+    storage_dir = (repo / ".learn") if (repo / ".learn").is_dir() else get_workspace_storage_dir(repo)
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    target = storage_dir / "BRIEFING.md"
+    content = format_briefing_markdown(briefing)
+    target.write_text(content, encoding="utf-8")
+    return target

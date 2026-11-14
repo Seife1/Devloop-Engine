@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import logging
 import sqlite3
 import uuid
 from datetime import datetime
@@ -22,7 +23,10 @@ from learnloop.services.profile_service import get_effective_profile
 from learnloop.services.explanation_service import (
     calculate_explanation_depth,
     generate_quality_feedback,
+    check_explain_schema_version,
 )
+
+log = logging.getLogger(__name__)
 
 VALID_KINDS = {"component", "decision", "concept", "bug-fix"}
 VALID_BANDS = {"basic", "intermediate", "advanced"}
@@ -34,18 +38,117 @@ def _new_id() -> str:
 
 
 def _auto_ingest(conn: sqlite3.Connection, project_id: str) -> None:
-    """Ingest queued commits before reading or updating baseline/staleness."""
+    """Ingest and reconcile queued commits before reading or updating baseline/staleness."""
     row = conn.execute("SELECT repo_path FROM projects WHERE id=?", (project_id,)).fetchone()
     if row:
         from learnloop.capture import queue
         from learnloop.config import Settings
+        from learnloop.services import reconcile_service
 
         settings = Settings.load()
         queue.ingest(conn, settings, project_id, Path(row["repo_path"]))
+        reconcile_service.reconcile(conn, project_id, settings.abandon_days)
+
+
+def sync_project_files(conn: sqlite3.Connection, project_id: str) -> set[str]:
+    """Scan and index repository tracked files into baseline snapshot in commits table.
+
+    Populates baseline snapshot with origin='backfill' so that tour, manifests, entry candidates,
+    and knowledge registration immediately recognize all repository files without requiring a new git commit.
+    """
+    row = conn.execute("SELECT repo_path FROM projects WHERE id=?", (project_id,)).fetchone()
+    if not row:
+        return set()
+    repo_path = Path(row["repo_path"])
+    if not repo_path.is_dir():
+        return set()
+
+    import hashlib
+    import subprocess
+    from learnloop.capture.redaction import is_ignored
+
+    tracked_files: list[str] = []
+    head_sha = "baseline"
+    head_time = clock.iso(clock.utcnow())
+
+    # 1. Try git ls-files first
+    if (repo_path / ".git").is_dir():
+        try:
+            res = subprocess.run(
+                ["git", "-C", str(repo_path), "ls-files"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=5,
+            )
+            if res.returncode == 0:
+                raw_tracked = [f.strip() for f in res.stdout.splitlines() if f.strip()]
+                tracked_files = [normalise_path(f) for f in raw_tracked if not is_ignored(f)]
+
+            # Extract HEAD sha and timestamp if available
+            sha_res = subprocess.run(
+                ["git", "-C", str(repo_path), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=5,
+            )
+            if sha_res.returncode == 0 and sha_res.stdout.strip():
+                head_sha = sha_res.stdout.strip()
+                time_res = subprocess.run(
+                    ["git", "-C", str(repo_path), "log", "-1", "--format=%cI", head_sha],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=5,
+                )
+                if time_res.returncode == 0 and time_res.stdout.strip():
+                    try:
+                        head_time = clock.iso(clock.parse(time_res.stdout.strip()))
+                    except Exception:
+                        pass
+        except Exception as exc:
+            log.debug("Git ls-files query failed in sync_project_files: %s", exc)
+
+    # 2. Filesystem fallback if git returned no files or not a git repository
+    if not tracked_files:
+        found: list[str] = []
+        try:
+            for item in repo_path.rglob("*"):
+                if len(found) >= 5000:
+                    break
+                if item.is_file():
+                    try:
+                        rel = item.relative_to(repo_path).as_posix()
+                        if not is_ignored(rel):
+                            found.append(rel)
+                    except Exception:
+                        pass
+            tracked_files = [normalise_path(f) for f in found]
+        except Exception as exc:
+            log.debug("Filesystem scan failed in sync_project_files: %s", exc)
+
+    if not tracked_files:
+        return set()
+
+    snapshot_sha = hashlib.sha1(f"learnloop:baseline:{project_id}:{head_sha}".encode()).hexdigest()
+    files_json = json.dumps(sorted(set(tracked_files)))
+
+    conn.execute(
+        """INSERT INTO commits (sha, project_id, message, files, committed_at, status, origin)
+           VALUES (?, ?, 'learnloop: baseline repository files', ?, ?, 'verified', 'backfill')
+           ON CONFLICT(sha) DO UPDATE SET files=excluded.files, committed_at=excluded.committed_at""",
+        (snapshot_sha, project_id, files_json, head_time),
+    )
+    conn.commit()
+    return set(tracked_files)
 
 
 def get_all_known_paths(conn: sqlite3.Connection, project_id: str) -> set[str]:
-    """Retrieve union of all paths appearing in commits for this project (any origin)."""
+    """Retrieve union of all paths appearing in commits for this project (any origin).
+
+    If no commits have been recorded yet, automatically indexes repository tracked files.
+    """
     rows = conn.execute("SELECT files FROM commits WHERE project_id=?", (project_id,)).fetchall()
     known: set[str] = set()
     for r in rows:
@@ -55,8 +158,13 @@ def get_all_known_paths(conn: sqlite3.Connection, project_id: str) -> set[str]:
                 for p in paths:
                     if isinstance(p, str):
                         known.add(p)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Failed to decode commit files JSON in get_all_known_paths: %s", exc)
             continue
+
+    if not known:
+        known = sync_project_files(conn, project_id)
+
     return known
 
 
@@ -106,6 +214,18 @@ def register_knowledge_item(
     # Verify paths exist in project's known commits
     known_paths = get_all_known_paths(conn, project_id)
     missing = [p for p in norm_files if p not in known_paths]
+    if missing:
+        # Check if missing files exist on disk in project repository
+        repo_row = conn.execute("SELECT repo_path FROM projects WHERE id=?", (project_id,)).fetchone()
+        if repo_row:
+            repo_path = Path(repo_row["repo_path"])
+            on_disk = [p for p in missing if (repo_path / p).is_file()]
+            if on_disk:
+                # Refresh baseline index and update known_paths
+                synced = sync_project_files(conn, project_id)
+                known_paths.update(synced)
+                missing = [p for p in norm_files if p not in known_paths and not (repo_path / p).is_file()]
+
     if missing:
         candidates: dict[str, list[str]] = {
             m: difflib.get_close_matches(m, sorted(known_paths), n=8) for m in missing
@@ -327,7 +447,10 @@ def record_explanation(
     )
 
     # Initialize review schedule if item_reviews table exists
-    try:
+    has_rev_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='item_reviews'"
+    ).fetchone()
+    if has_rev_table:
         from learnloop.domain.scheduling import initial_schedule
 
         rev_exists = conn.execute("SELECT 1 FROM item_reviews WHERE item_id=?", (item_id,)).fetchone()
@@ -345,8 +468,17 @@ def record_explanation(
                     init_st.last_reviewed_at,
                 ),
             )
-    except sqlite3.OperationalError:
-        pass
+
+    # Verify schema version and mirror into explain_attempts as legacy unverified (excluded from defensibility view)
+    check_explain_schema_version(conn)
+    quality_score = max(0, min(5, round(score * 5)))
+    gap = (self_rating - quality_score) if self_rating is not None else None
+    conn.execute(
+        "INSERT INTO explain_attempts "
+        "(id, project_id, item_key, item_id, question, learner_answer, confidence, status, submitted_quality, quality, score, confidence_gap, key_points_json, rubric_json, grader, mastery_label, created_at, graded_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, 'graded', ?, ?, ?, ?, NULL, NULL, 'legacy', 'legacy-unverified', ?, ?)",
+        (f"exp_{uuid.uuid4().hex[:12]}", project_id, item["key"], item_id, None, redacted_text, self_rating, quality_score, quality_score, score, gap, now_s, now_s),
+    )
 
     conn.commit()
 
@@ -488,7 +620,8 @@ def list_stale_items(
     for c in commit_rows:
         try:
             flist = json.loads(c["files"])
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Failed to decode commit files JSON in list_commits: %s", exc)
             flist = []
         commits.append(
             {
@@ -589,9 +722,9 @@ def generate_item_explanation_prompt(
                         code_context = ''.join(lines[:max_context_lines])
                     else:
                         code_context = ''.join(lines)
-        except (OSError, IOError):
-            # If file read fails, continue without context
-            pass
+        except (OSError, IOError) as exc:
+            # If file read fails, log warning and continue without context
+            log.warning("Could not read code context from %s: %s", first_file, exc)
     
     # Generate the prompt
     # Requirements: 8.3, 8.4, 8.5, 8.6, 8.7, 8.8

@@ -46,6 +46,11 @@ def start_project(
         (pid, name, repo_path, created),
     )
     conn.commit()
+    try:
+        from learnloop.services.knowledge_service import sync_project_files
+        sync_project_files(conn, pid)
+    except Exception:
+        pass
     return {"id": pid, "name": name, "repo_path": repo_path, "created_at": created, "created": True}
 
 

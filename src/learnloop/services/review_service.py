@@ -24,13 +24,13 @@ from learnloop.services.profile_service import get_effective_profile
 
 REVIEW_PROTOCOL = """\
 Spaced Review Protocol:
-1. Overdue items are simply re-spaced; there is never an urgent backlog or penalty.
-2. Ask ONE question at a time and wait for the learner's own verbatim answer.
-3. Ask something NEW: review the previously asked questions and vary your angle.
-4. Vary question formats: explain, predict, spot-the-bug, "explain to a beginner", \
-"defend this to an interviewer", and what-if scenarios.
-5. Tune questions to the learner's profile level, target audience, and current depth.
-6. Grade fairly from 0.0 to 1.0 against a clear rubric and record with record_review.\
+1. Anti-leniency guardrails: Grade objectively against a structured rubric. If any key concept is missing or shallow, explicitly name at least one missed point. Do NOT award top scores (4 or 5) for vague answers or mere restatements.
+2. Ground truth verification: Ground your questions directly in repo commit diffs and tracked files.
+3. Answer first, reveal later: Ask ONE question at a time and wait for the learner's own verbatim answer before revealing critique, model answers, or grades.
+4. Drill deeper with "why" and trade-off questions rather than simple definition checks.
+5. Overdue items are simply re-spaced; there is never an urgent backlog or penalty.
+6. Vary question formats: explain, predict, spot-the-bug, "explain to a beginner", "defend this to an interviewer", and what-if scenarios.
+7. Record outcomes using manage_reviews(action="record", key=..., question=..., learner_answer=..., score=...) or manage_knowledge(action="explain", key=..., rubric=..., quality=...).
 """
 
 

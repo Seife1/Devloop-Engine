@@ -19,6 +19,8 @@ from learnloop.domain import clock
 log = logging.getLogger(__name__)
 MAX_FILES_PER_COMMIT = 500
 MAX_FILES_BACKFILL = 5000
+MAX_LOCK_RETRIES = 3
+_LOCK_RETRIES: dict[str, int] = {}
 
 
 def queue_dir(repo: Path) -> Path:
@@ -85,6 +87,8 @@ def ingest(conn: sqlite3.Connection, settings: Settings, project_id: str, repo: 
             continue
         for path in sorted(d.glob("*.json"))[: settings.max_queue_files]:
             try:
+                if not path.is_file():
+                    continue
                 if path.stat().st_size > settings.max_queue_file_bytes:
                     raise ValueError("queue file too large")
                 e = json.loads(path.read_text("utf-8"))
@@ -132,9 +136,47 @@ def ingest(conn: sqlite3.Connection, settings: Settings, project_id: str, repo: 
                     stats["duplicates"] += 1
 
                 conn.commit()
-                path.unlink()
+                _LOCK_RETRIES.pop(path.name, None)
+                try:
+                    path.unlink(missing_ok=True)
+                except (FileNotFoundError, PermissionError):
+                    pass
+            except FileNotFoundError:
+                _LOCK_RETRIES.pop(path.name, None)
+                continue
+            except PermissionError as exc:
+                retries = _LOCK_RETRIES.get(path.name, 0) + 1
+                _LOCK_RETRIES[path.name] = retries
+                if retries >= MAX_LOCK_RETRIES:
+                    log.warning(
+                        "quarantining persistently locked/unreadable queue file %s after %d attempts: %s",
+                        path.name,
+                        retries,
+                        exc,
+                    )
+                    try:
+                        path.rename(path.with_suffix(".failed"))
+                        stats["rejected"] += 1
+                    except OSError:
+                        pass
+                    _LOCK_RETRIES.pop(path.name, None)
+                else:
+                    log.debug(
+                        "queue file %s temporarily locked by another process (attempt %d/%d): %s",
+                        path.name,
+                        retries,
+                        MAX_LOCK_RETRIES,
+                        exc,
+                    )
+                continue
             except Exception as exc:  # noqa: BLE001 - one bad file must not block the rest
+                _LOCK_RETRIES.pop(path.name, None)
+                if not path.exists():
+                    continue
                 log.warning("rejecting queue file %s: %s", path.name, exc)
-                path.rename(path.with_suffix(".failed"))
+                try:
+                    path.rename(path.with_suffix(".failed"))
+                except OSError:
+                    pass
                 stats["rejected"] += 1
     return stats

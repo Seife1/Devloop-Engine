@@ -1,0 +1,12 @@
+{
+  "servers": {
+    "learnloop": {
+      "type": "stdio",
+      "command": "learnloop",
+      "args": [
+        "serve"
+      ]
+    }
+  }
+}
+

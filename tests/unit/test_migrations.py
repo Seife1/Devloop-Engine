@@ -238,9 +238,9 @@ def test_migration_from_v2_to_latest_preserves_all_data(tmp_path: Path):
     # Run migrations to latest version
     migrate(conn, db_path)
 
-    # Assert latest user_version (14 for v0.5.3 + MCP-native redesign)
+    # Assert latest user_version (16 for explain attempts v2 & atomic migrations)
     new_version = conn.execute("PRAGMA user_version").fetchone()[0]
-    assert new_version == 14
+    assert new_version == 16
 
     # 1. Assert no row is lost or altered
     assert conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0] == 1
@@ -372,9 +372,9 @@ def test_migration_005_to_006(tmp_path: Path):
     )
     conn.commit()
 
-    # Apply migration 006 (migrate will also apply 007-014)
+    # Apply migration 006 (migrate will also apply 007-016)
     migrate(conn, db_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
 
     row = conn.execute("SELECT origin FROM commits WHERE sha='c1'").fetchone()
     assert row["origin"] == "hook"
@@ -410,7 +410,7 @@ def test_migration_006_to_007(tmp_path: Path):
     conn.commit()
 
     migrate(conn, db_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
 
     # Verify learner_profile initialized
     prof = conn.execute("SELECT * FROM learner_profile WHERE id=1").fetchone()
@@ -532,7 +532,7 @@ def test_migration_007_to_008(tmp_path: Path):
     conn.commit()
 
     migrate(conn, db_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
 
     # Verify last_briefing_at column exists
     p = conn.execute("SELECT * FROM projects WHERE id='p1'").fetchone()
@@ -767,7 +767,7 @@ def test_migration_008_to_009(tmp_path: Path):
 
     # Migrate v8 -> v9
     migrate(conn, db_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
 
     # Verify all 21 tables still have rows
     for tbl in all_21_tables:
@@ -846,7 +846,7 @@ def test_migration_009_to_010_cleans_legacy_snapshots(tmp_path: Path):
 
     # Migrate to v10+
     migrate(conn, db_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
 
     # Check foreign keys pass
     fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
@@ -907,7 +907,7 @@ def test_migration_010_to_011_project_scoping_and_ratings(tmp_path: Path):
     conn.commit()
 
     migrate(conn, db_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
 
     # Verify project_profile table exists and works
     conn.execute(
@@ -970,7 +970,7 @@ def test_migration_011_to_012_project_technologies(tmp_path: Path):
     conn.commit()
 
     migrate(conn, db_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
 
     # Verify project_technologies table exists and works
     conn.execute(
@@ -1024,7 +1024,7 @@ def test_migration_012_to_013_project_facts(tmp_path: Path):
     conn.commit()
 
     migrate(conn, db_path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
 
     # Verify project_facts table exists and works
     conn.execute(
@@ -1049,5 +1049,106 @@ def test_migration_012_to_013_project_facts(tmp_path: Path):
     conn.execute("DELETE FROM projects WHERE id='p1'")
     conn.commit()
     assert conn.execute("SELECT COUNT(*) FROM project_facts").fetchone()[0] == 0
+
+    conn.close()
+
+
+def test_migration_014_to_015_explain_back_rubrics(tmp_path: Path):
+    import pytest
+    from importlib import resources
+
+    db_path = tmp_path / "v14_to_v15.db"
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+
+    # Apply all migrations through 014 manually
+    migration_files = sorted(
+        (p for p in resources.files("learnloop.persistence.migrations").iterdir() if p.name.endswith(".sql")),
+        key=lambda p: p.name,
+    )
+    for f in migration_files:
+        version = int(f.name.split("_", 1)[0])
+        if version > 14:
+            continue
+        conn.executescript(f.read_text("utf-8"))
+        conn.execute(f"PRAGMA user_version={version}")
+        conn.commit()
+        if version == 14:
+            from learnloop.persistence.migrations import migration_014_mcp_native_helpers
+            migration_014_mcp_native_helpers.apply_python_migrations(conn)
+
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+
+    # Seed baseline project & knowledge item and a pre-existing explanation
+    conn.execute("INSERT INTO projects (id, name, repo_path, created_at) VALUES ('p1', 'P1', '/repo1', '2026-03-01T00:00:00Z')")
+    conn.execute(
+        "INSERT INTO knowledge_items (id, project_id, key, title, kind, band, summary, status, depth, created_at, updated_at)"
+        " VALUES ('k1', 'p1', 'core', 'Core Title', 'component', 'basic', 'Summary', 'unexplained', 1, '2026-03-01T00:00:00Z', '2026-03-01T00:00:00Z')"
+    )
+    conn.execute(
+        "INSERT INTO explanations (id, item_id, audience, depth, learner_text, score, self_rating, created_at)"
+        " VALUES (42, 'k1', 'self', 1, 'Pre-existing legacy text', 0.9, 4, '2026-03-01T00:00:00Z')"
+    )
+    conn.commit()
+
+    # Migrate 014 -> 015
+    migrate(conn, db_path)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+
+    # 1. Assert pre-existing explanation was backfilled into explain_attempts as legacy unverified
+    legacy_row = conn.execute("SELECT * FROM explain_attempts WHERE id='legacy-42'").fetchone()
+    assert legacy_row is not None
+    assert legacy_row["grader"] == "legacy"
+    assert legacy_row["mastery_label"] == "legacy-unverified"
+    assert legacy_row["rubric_json"] is None
+    assert legacy_row["quality"] == 5  # round(0.9 * 5)
+    assert legacy_row["confidence"] == 4
+    assert legacy_row["confidence_gap"] == -1  # 4 - 5 = -1
+
+    # 2. Defensibility view must be empty because legacy explanations have no rubric and grader='legacy'
+    view_initial = conn.execute("SELECT * FROM latest_defensibility_view WHERE item_key='core'").fetchall()
+    assert len(view_initial) == 0
+
+    # Verify explain_attempts table exists and enforces CHECK constraints
+    conn.execute(
+        "INSERT INTO explain_attempts (id, project_id, item_key, item_id, question, learner_answer, status, created_at)"
+        " VALUES ('att-1', 'p1', 'core', 'k1', 'Explain core', 'Learner answer', 'pending', '2026-03-01T10:00:00Z')"
+    )
+    conn.commit()
+
+    # Invalid: graded attempt cannot have NULL graded_at or quality
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO explain_attempts (id, project_id, item_key, item_id, question, learner_answer, status, score, created_at)"
+            " VALUES ('att-bad', 'p1', 'core', 'k1', 'Explain core', 'Bad', 'graded', 0.8, '2026-03-01T10:00:00Z')"
+        )
+
+    # Valid graded attempt
+    conn.execute(
+        "INSERT INTO explain_attempts ("
+        "  id, project_id, item_key, item_id, question, learner_answer, confidence, status, submitted_quality, quality, score, confidence_gap,"
+        "  rubric_json, grader, model_name, mastery_label, created_at, graded_at"
+        ") VALUES ("
+        "  'att-2', 'p1', 'core', 'k1', 'Explain core', 'Solid answer', 3, 'graded', 5, 4, 0.85, 1,"
+        "  '{\"key_points\": [\"pt1\"]}', 'agent', 'claude-3-7-sonnet', 'agent-assessed', '2026-03-01T10:01:00Z', '2026-03-01T10:05:00Z'"
+        ")"
+    )
+    conn.commit()
+
+    # Verify latest_defensibility_view now surfaces the verified attempt (att-2), not the legacy one
+    view_row = conn.execute("SELECT * FROM latest_defensibility_view WHERE item_key='core'").fetchone()
+    assert view_row is not None
+    assert view_row["attempt_id"] == "att-2"
+    assert view_row["score"] == 0.85
+    assert view_row["quality"] == 4
+    assert view_row["submitted_quality"] == 5
+    assert view_row["grader"] == "agent"
+    assert view_row["item_key"] == "core"
+
+    # Foreign key cascade delete check
+    conn.execute("DELETE FROM knowledge_items WHERE id='k1'")
+    conn.commit()
+    assert conn.execute("SELECT COUNT(*) FROM explain_attempts").fetchone()[0] == 0
 
     conn.close()

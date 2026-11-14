@@ -237,7 +237,8 @@ class TestLearnDirectoryBootstrap:
     """Test .learn/ directory structure initialization."""
     
     async def test_bootstrap_creates_directories(self, server, temp_workspace):
-        """Test bootstrap creates .learn/ and queue/ directories."""
+        """Test bootstrap creates .learn/ and queue/ directories in in-repo mode."""
+        (temp_workspace / ".learn").mkdir()
         await server._bootstrap_learn_directory(temp_workspace)
         
         learn_dir = temp_workspace / ".learn"
@@ -249,7 +250,8 @@ class TestLearnDirectoryBootstrap:
         assert queue_dir.is_dir()
     
     async def test_bootstrap_creates_gitignore(self, server, temp_workspace):
-        """Test bootstrap creates .gitignore file."""
+        """Test bootstrap creates .gitignore file in in-repo mode."""
+        (temp_workspace / ".learn").mkdir()
         await server._bootstrap_learn_directory(temp_workspace)
         
         gitignore = temp_workspace / ".learn" / ".gitignore"
@@ -259,7 +261,8 @@ class TestLearnDirectoryBootstrap:
         assert "queue/" in content
     
     async def test_bootstrap_creates_concepts_file(self, server, temp_workspace):
-        """Test bootstrap creates concepts.md file."""
+        """Test bootstrap creates concepts.md file in in-repo mode."""
+        (temp_workspace / ".learn").mkdir()
         await server._bootstrap_learn_directory(temp_workspace)
         
         concepts = temp_workspace / ".learn" / "concepts.md"
@@ -284,13 +287,25 @@ class TestLearnDirectoryBootstrap:
         assert concepts.read_text() == original_content
     
     async def test_bootstrap_idempotent(self, server, temp_workspace):
-        """Test bootstrap can be called multiple times safely."""
+        """Test bootstrap can be called multiple times safely in in-repo mode."""
+        (temp_workspace / ".learn").mkdir()
         await server._bootstrap_learn_directory(temp_workspace)
         await server._bootstrap_learn_directory(temp_workspace)
         
         # Should still work without errors
         assert (temp_workspace / ".learn").exists()
         assert (temp_workspace / ".learn" / "queue").exists()
+
+    async def test_bootstrap_ghost_mode_leaves_workspace_clean(self, server, temp_workspace):
+        """Test bootstrap in default ghost mode creates files in user storage without polluting workspace."""
+        from learnloop.config import get_workspace_storage_dir
+
+        await server._bootstrap_learn_directory(temp_workspace)
+
+        assert not (temp_workspace / ".learn").exists()
+        storage_dir = get_workspace_storage_dir(temp_workspace)
+        assert (storage_dir / "queue").exists()
+        assert (storage_dir / "concepts.md").exists()
 
 
 @pytest.mark.asyncio

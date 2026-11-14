@@ -12,12 +12,12 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from mcp.server.fastmcp import FastMCP
-from sse_starlette.sse import EventSourceResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from learnloop.config import Settings
 from learnloop.server import build_server
@@ -39,57 +39,102 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Global MCP server instance
-mcp_server: FastMCP | None = None
-settings: Settings | None = None
+class SecurityValidationMiddleware:
+    """Validate Host and Origin headers across the ENTIRE application.
+
+    Rejects non-loopback / unauthorized Host headers with 421 Misdirected Request.
+    Rejects non-allowed Origin headers with 403 Forbidden.
+    Transparently rewrites /mcp to /mcp/ so POST /mcp works without redirect.
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        allowed_hosts: set[str] | None = None,
+        allowed_origins: set[str] | None = None,
+    ):
+        self.app = app
+        # Default loopback hostnames
+        self.allowed_hosts = {"127.0.0.1", "localhost", "::1", "testserver"}
+        if allowed_hosts:
+            self.allowed_hosts.update(allowed_hosts)
+
+        # Configurable via environment variables (e.g. Docker --host 0.0.0.0)
+        env_hosts = os.getenv("LEARNLOOP_ALLOWED_HOSTS", "")
+        if env_hosts:
+            for h in env_hosts.split(","):
+                h = h.strip().lower()
+                if h:
+                    self.allowed_hosts.add(h)
+
+        custom_http_host = os.getenv("LEARNLOOP_HTTP_HOST", "").strip().lower()
+        if custom_http_host and custom_http_host != "0.0.0.0":
+            self.allowed_hosts.add(custom_http_host)
+
+        self.allowed_origins = allowed_origins or set()
+        env_origins = os.getenv("LEARNLOOP_ALLOWED_ORIGINS", "")
+        if env_origins:
+            for o in env_origins.split(","):
+                o = o.strip()
+                if o:
+                    self.allowed_origins.add(o)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = dict(scope.get("headers", []))
+        host_header = headers.get(b"host", b"").decode("latin1").strip()
+
+        # 1. Host Validation
+        if host_header:
+            host_name = host_header
+            if host_name.startswith("["):
+                if "]" in host_name:
+                    host_name = host_name[1 : host_name.index("]")]
+            elif ":" in host_name:
+                host_name = host_name.split(":", 1)[0]
+            host_name = host_name.lower()
+
+            if "*" not in self.allowed_hosts and host_name not in self.allowed_hosts:
+                response = PlainTextResponse("Invalid Host header", status_code=421)
+                await response(scope, receive, send)
+                return
+
+        # 2. Origin Validation
+        origin_header = headers.get(b"origin", b"").decode("latin1").strip()
+        if origin_header:
+            allowed = False
+            if "*" in self.allowed_hosts or origin_header in self.allowed_origins:
+                allowed = True
+            elif origin_header.lower() == "null":
+                allowed = True
+            else:
+                try:
+                    from urllib.parse import urlparse
+
+                    parsed = urlparse(origin_header)
+                    orig_host = (parsed.hostname or "").lower()
+                    if orig_host in self.allowed_hosts:
+                        allowed = True
+                except Exception:
+                    allowed = False
+
+            if not allowed:
+                response = PlainTextResponse("Invalid Origin header", status_code=403)
+                await response(scope, receive, send)
+                return
+
+        # 3. Path rewrite: transparently map /mcp to /mcp/ to prevent 307 redirects
+        if scope.get("path") == "/mcp":
+            scope = dict(scope)
+            scope["path"] = "/mcp/"
+
+        await self.app(scope, receive, send)
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Lifespan context manager for FastAPI app."""
-    global mcp_server, settings
-    
-    # Startup
-    logger.info("Starting LearnLoop HTTP server...")
-    
-    # Load settings
-    settings = Settings.load()
-    logger.info(f"Database path: {settings.db_path}")
-    
-    # Build MCP server
-    mcp_server = build_server(settings)
-    if hasattr(mcp_server, "settings") and hasattr(mcp_server.settings, "transport_security"):
-        mcp_server.settings.transport_security.enable_dns_rebinding_protection = False
-        if "*" not in mcp_server.settings.transport_security.allowed_hosts:
-            mcp_server.settings.transport_security.allowed_hosts.append("*")
-        if "*" not in mcp_server.settings.transport_security.allowed_origins:
-            mcp_server.settings.transport_security.allowed_origins.append("*")
-    logger.info("MCP server initialized")
-    
-    yield
-    
-    # Shutdown
-    logger.info("Shutting down LearnLoop HTTP server...")
-    mcp_server = None
-    settings = None
-
-
-# Create FastAPI app
-app = FastAPI(
-    title="LearnLoop HTTP Server",
-    description="HTTP/SSE interface for LearnLoop MCP plugin",
-    version="1.0.0",
-    lifespan=lifespan,
-)
-
-# Add CORS middleware
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # In production, restrict this
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+router = APIRouter()
 
 
 # Resolve static dashboard directory
@@ -110,30 +155,27 @@ def _resolve_static_dir() -> Path | None:
     return None
 
 static_dir = _resolve_static_dir()
-if static_dir:
-    next_dir = static_dir / "_next"
-    if next_dir.exists():
-        app.mount("/_next", StaticFiles(directory=str(next_dir)), name="next_static")
 
 
-@app.get("/", response_model=None)
-@app.get("/dashboard", response_model=None)
-@app.get("/setup", response_model=None)
-async def root():
+@router.get("/", response_model=None)
+@router.get("/dashboard", response_model=None)
+@router.get("/setup", response_model=None)
+async def root(request: Request):
     """Serves the Next.js local developer dashboard if built, else fallback info."""
     if static_dir:
         index_path = static_dir / "index.html"
         if index_path.exists():
             return FileResponse(index_path)
-    
+
     tools_count = 0
-    if mcp_server:
+    mcp = getattr(request.app.state, "mcp", None)
+    if mcp:
         try:
-            tools = await mcp_server.list_tools()
+            tools = await mcp.list_tools()
             tools_count = len(tools)
         except Exception as e:
             logger.error(f"Error getting tools count: {e}")
-    
+
     return HTMLResponse(f"""
     <html>
         <head><title>LearnLoop HTTP Server</title></head>
@@ -146,53 +188,57 @@ async def root():
     """)
 
 
-@app.get("/logo-dark.jpg")
+@router.get("/logo-dark.jpg")
 async def get_logo_dark():
     if static_dir and (static_dir / "logo-dark.jpg").exists():
         return FileResponse(static_dir / "logo-dark.jpg")
     raise HTTPException(status_code=404)
 
 
-@app.get("/logo-light.jpg")
+@router.get("/logo-light.jpg")
 async def get_logo_light():
     if static_dir and (static_dir / "logo-light.jpg").exists():
         return FileResponse(static_dir / "logo-light.jpg")
     raise HTTPException(status_code=404)
 
 
-@app.get("/favicon.ico")
+@router.get("/favicon.ico")
 async def get_favicon():
     if static_dir and (static_dir / "favicon.ico").exists():
         return FileResponse(static_dir / "favicon.ico")
     raise HTTPException(status_code=404)
 
 
-@app.get("/health")
-async def health_check():
+@router.get("/health")
+async def health_check(request: Request):
     """Health check endpoint."""
+    mcp = getattr(request.app.state, "mcp", None)
+    s = getattr(request.app.state, "settings", None) or Settings.load()
+
     tools_count = 0
-    if mcp_server:
+    tool_names = []
+    if mcp:
         try:
-            tools = await mcp_server.list_tools()
-            tools_count = len(tools)
+            tools = await mcp.list_tools()
+            tool_names = [t.name for t in tools]
+            tools_count = len(tool_names)
         except Exception as e:
             logger.error(f"Error getting tools for health check: {e}")
-    
+
     return {
         "status": "healthy",
         "service": "learnloop-http",
         "version": "1.0.0",
         "tools_available": tools_count,
-        "database": str(settings.db_path) if settings else None,
+        "tools": tool_names,
+        "database": str(s.db_path) if s else None,
         "mcp_endpoints": {
-            "sse": "/sse",
-            "tools": "/mcp/v1/tools",
-            "call": "/mcp/v1/call"
+            "streamable_http": "/mcp"
         }
     }
 
 
-@app.get("/api/version")
+@router.get("/api/version")
 async def api_version():
     """Version and update status endpoint."""
     from learnloop import __version__
@@ -207,70 +253,18 @@ async def api_version():
     }
 
 
-@app.get("/tools")
-async def list_tools_legacy():
-    """Legacy REST endpoint for tools list."""
-    if not mcp_server:
-        raise HTTPException(status_code=503, detail="Server not initialized")
-    
-    try:
-        tools_list = await mcp_server.list_tools()
-        tools = []
-        for tool in tools_list:
-            schema = getattr(tool, "inputSchema", getattr(tool, "input_schema", {})) or {}
-            tools.append({
-                "name": tool.name,
-                "description": tool.description or "",
-                "input_schema": schema,
-                "inputSchema": schema,
-            })
-        
-        return {"tools": tools}
-    except Exception as e:
-        logger.error(f"Error in /tools endpoint: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.post("/call/{tool_name}")
-async def call_tool_legacy(tool_name: str, request: Request):
-    """Legacy REST endpoint for tool calls."""
-    if not mcp_server:
-        raise HTTPException(status_code=503, detail="Server not initialized")
-    
-    try:
-        body = {}
-        raw = await request.body()
-        if raw:
-            body = await request.json()
-        
-        args = body.get("arguments", body) if isinstance(body, dict) else {}
-        if not isinstance(args, dict):
-            args = {}
-        
-        logger.info(f"Calling tool: {tool_name} with args: {args}")
-        _, result = await mcp_server.call_tool(tool_name, args)
-        
-        return {
-            "tool": tool_name,
-            "result": result,
-            "success": True,
-        }
-    except Exception as e:
-        logger.error(f"Error calling tool {tool_name}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-def _get_db():
-    s = settings or Settings.load()
+def _get_db(request: Request | None = None):
+    s = getattr(request.app.state, "settings", None) if request else None
+    s = s or Settings.load()
     return connect(s.db_path)
 
 
 # --- Dedicated REST API Endpoints for Next.js SPA ---
 
-@app.get("/api/projects")
-async def api_list_projects():
+@router.get("/api/projects")
+async def api_list_projects(request: Request):
     """List all registered projects with live readiness and git metrics."""
-    conn = _get_db()
+    conn = _get_db(request)
     try:
         rows = conn.execute(
             "SELECT id, name, repo_path, created_at, last_briefing_at "
@@ -313,10 +307,10 @@ async def api_list_projects():
         conn.close()
 
 
-@app.get("/api/projects/{project_id}/overview")
-async def api_project_overview(project_id: str):
+@router.get("/api/projects/{project_id}/overview")
+async def api_project_overview(project_id: str, request: Request):
     """Get project deep overview, technologies, tags, and commits."""
-    conn = _get_db()
+    conn = _get_db(request)
     try:
         p_row = conn.execute("SELECT id, name, repo_path, created_at FROM projects WHERE id=?", (project_id,)).fetchone()
         if not p_row:
@@ -364,6 +358,27 @@ async def api_project_overview(project_id: str):
                 "files": parsed_files,
             })
         
+        defensibility_rows = conn.execute(
+            "SELECT item_key, item_title, quality, score, confidence, confidence_gap, model_name, grader, mastery_label, graded_at "
+            "FROM latest_defensibility_view WHERE project_id=? ORDER BY graded_at DESC",
+            (project_id,),
+        ).fetchall()
+        defensibility = [
+            {
+                "key": d["item_key"],
+                "title": d["item_title"],
+                "quality": d["quality"],
+                "score": d["score"],
+                "confidence": d["confidence"],
+                "confidence_gap": d["confidence_gap"],
+                "model_name": d["model_name"] or "unspecified (self-reported)",
+                "grader": d["grader"],
+                "mastery_label": d["mastery_label"],
+                "graded_at": d["graded_at"],
+            }
+            for d in defensibility_rows
+        ]
+
         return {
             "project": {
                 "id": str(p_row["id"]),
@@ -377,16 +392,55 @@ async def api_project_overview(project_id: str):
             "tags": tags,
             "commits": commits,
             "queue_waiting": queue_waiting,
+            "defensibility": defensibility,
             "description": extract_project_description(p_row["repo_path"]),
         }
     finally:
         conn.close()
 
 
-@app.get("/api/projects/{project_id}/concepts")
-async def api_project_concepts(project_id: str):
+@router.get("/api/projects/{project_id}/defensibility")
+async def api_project_defensibility(project_id: str, request: Request):
+    """Fetch verified defensibility proofs (rubric-graded, agent-assessed explain-backs)."""
+    conn = _get_db(request)
+    try:
+        rows = conn.execute(
+            "SELECT item_key, item_title, quality, submitted_quality, score, confidence, confidence_gap, "
+            "rubric_json, model_name, grader, mastery_label, graded_at "
+            "FROM latest_defensibility_view WHERE project_id=? ORDER BY graded_at DESC",
+            (project_id,),
+        ).fetchall()
+        items = []
+        for r in rows:
+            rubric = None
+            if r["rubric_json"]:
+                try:
+                    rubric = json.loads(r["rubric_json"])
+                except Exception:
+                    pass
+            items.append({
+                "key": r["item_key"],
+                "title": r["item_title"],
+                "quality": r["quality"],
+                "submitted_quality": r["submitted_quality"],
+                "score": r["score"],
+                "confidence": r["confidence"],
+                "confidence_gap": r["confidence_gap"],
+                "rubric": rubric,
+                "model_name": r["model_name"] or "unspecified (self-reported)",
+                "grader": r["grader"],
+                "mastery_label": r["mastery_label"],
+                "graded_at": r["graded_at"],
+            })
+        return {"project_id": project_id, "defensibility": items, "count": len(items)}
+    finally:
+        conn.close()
+
+
+@router.get("/api/projects/{project_id}/concepts")
+async def api_project_concepts(project_id: str, request: Request):
     """Fetch concept markdown log and structured knowledge items."""
-    conn = _get_db()
+    conn = _get_db(request)
     try:
         raw_md = generate_concept_markdown(conn, project_id)
         
@@ -452,10 +506,10 @@ async def api_project_concepts(project_id: str):
         conn.close()
 
 
-@app.get("/api/projects/{project_id}/docs")
-async def api_project_docs(project_id: str):
+@router.get("/api/projects/{project_id}/docs")
+async def api_project_docs(project_id: str, request: Request):
     """List markdown docs in .learn/ folder."""
-    conn = _get_db()
+    conn = _get_db(request)
     try:
         p_row = conn.execute("SELECT repo_path FROM projects WHERE id=?", (project_id,)).fetchone()
         if not p_row:
@@ -466,10 +520,10 @@ async def api_project_docs(project_id: str):
         conn.close()
 
 
-@app.get("/api/projects/{project_id}/docs/{doc_name}")
-async def api_project_doc_content(project_id: str, doc_name: str):
+@router.get("/api/projects/{project_id}/docs/{doc_name}")
+async def api_project_doc_content(project_id: str, doc_name: str, request: Request):
     """Read a specific markdown doc from .learn/ folder."""
-    conn = _get_db()
+    conn = _get_db(request)
     try:
         p_row = conn.execute("SELECT repo_path FROM projects WHERE id=?", (project_id,)).fetchone()
         if not p_row:
@@ -482,10 +536,10 @@ async def api_project_doc_content(project_id: str, doc_name: str):
         conn.close()
 
 
-@app.get("/api/reviews")
-async def api_get_reviews(project_id: str | None = None):
+@router.get("/api/reviews")
+async def api_get_reviews(project_id: str | None = None, request: Request = None):
     """Get active recall quiz items with prompts, questions, solutions, and SM-2 metadata."""
-    conn = _get_db()
+    conn = _get_db(request)
     try:
         pids = []
         if project_id:
@@ -552,10 +606,10 @@ async def api_get_reviews(project_id: str | None = None):
         conn.close()
 
 
-@app.post("/api/reviews/record")
+@router.post("/api/reviews/record")
 async def api_record_review(request: Request):
     """Record SM-2 recall difficulty grade ([1 Hard], [3 Good], [5 Easy]) directly to SQLite."""
-    conn = _get_db()
+    conn = _get_db(request)
     try:
         body = await request.json()
         project_id = body.get("project_id")
@@ -583,10 +637,10 @@ async def api_record_review(request: Request):
         conn.close()
 
 
-@app.get("/api/facts")
-async def api_get_facts(project_id: str | None = None):
+@router.get("/api/facts")
+async def api_get_facts(project_id: str | None = None, request: Request = None):
     """Fetch verified technical micro-learning facts from SQLite."""
-    conn = _get_db()
+    conn = _get_db(request)
     try:
         if project_id:
             fact_rows = conn.execute(
@@ -650,11 +704,11 @@ async def api_get_facts(project_id: str | None = None):
         conn.close()
 
 
-@app.get("/api/sessions")
-@app.get("/api/projects/{project_id}/sessions")
-async def api_get_sessions(project_id: str | None = None):
+@router.get("/api/sessions")
+@router.get("/api/projects/{project_id}/sessions")
+async def api_get_sessions(project_id: str | None = None, request: Request = None):
     """Fetch active and completed coding sessions (intents + ADR decisions)."""
-    conn = _get_db()
+    conn = _get_db(request)
     try:
         if project_id and project_id != "all":
             rows = conn.execute(
@@ -737,10 +791,10 @@ async def api_get_sessions(project_id: str | None = None):
         conn.close()
 
 
-@app.get("/api/events")
-async def api_get_events(project_id: str | None = None, limit: int = 60):
+@router.get("/api/events")
+async def api_get_events(project_id: str | None = None, limit: int = 60, request: Request = None):
     """Unified telemetry Event Bus stream across intents, commits, reviews, and decisions."""
-    conn = _get_db()
+    conn = _get_db(request)
     try:
         events = []
 
@@ -878,252 +932,18 @@ async def api_get_events(project_id: str | None = None, limit: int = 60):
         conn.close()
 
 
-# MCP Protocol Endpoints (for Devin/VSCode)
-@app.get("/mcp/v1/tools")
-async def mcp_list_tools():
-    """MCP JSON-RPC tools listing endpoint."""
-    if not mcp_server:
-        raise HTTPException(status_code=503, detail="Server not initialized")
-    
-    try:
-        tools_list = await mcp_server.list_tools()
-        tools = []
-        for tool in tools_list:
-            schema = getattr(tool, "inputSchema", getattr(tool, "input_schema", {})) or {}
-            tools.append({
-                "name": tool.name,
-                "description": tool.description or "",
-                "inputSchema": schema,
-            })
-        
-        return {
-            "jsonrpc": "2.0",
-            "result": {
-                "tools": tools
-            },
-            "id": str(uuid.uuid4())
-        }
-    except Exception as e:
-        logger.error(f"Error in MCP tools endpoint: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.get("/mcp")
-async def mcp_streamable_get():
-    """Information endpoint for /mcp."""
-    return await mcp_list_tools()
-
-
-@app.post("/mcp")
-async def mcp_streamable_post(request: Request):
-    """Handle Streamable HTTP JSON-RPC requests."""
-    return await mcp_call_tool(request)
-
-
-@app.post("/mcp/v1/call")
-async def mcp_call_tool(request: Request):
-    """MCP JSON-RPC tool calling and protocol endpoint."""
-    if not mcp_server:
-        raise HTTPException(status_code=503, detail="Server not initialized")
-    
-    try:
-        # Parse JSON-RPC request
-        body = await request.json()
-        method = body.get("method")
-        params = body.get("params", {})
-        call_id = body.get("id", str(uuid.uuid4()))
-        
-        if method == "initialize":
-            return {
-                "jsonrpc": "2.0",
-                "result": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {
-                        "tools": {
-                            "listChanged": False
-                        }
-                    },
-                    "serverInfo": {
-                        "name": "LearnLoop HTTP Server",
-                        "version": "1.0.0"
-                    }
-                },
-                "id": call_id
-            }
-        
-        if method == "notifications/initialized":
-            return {
-                "jsonrpc": "2.0",
-                "result": {},
-                "id": call_id
-            }
-        
-        if method == "ping":
-            return {
-                "jsonrpc": "2.0",
-                "result": {},
-                "id": call_id
-            }
-        
-        if method == "prompts/list":
-            return {
-                "jsonrpc": "2.0",
-                "result": {"prompts": []},
-                "id": call_id
-            }
-        
-        if method == "resources/list":
-            return {
-                "jsonrpc": "2.0",
-                "result": {"resources": []},
-                "id": call_id
-            }
-        
-        if method == "tools/list":
-            tools_list = await mcp_server.list_tools()
-            tools = []
-            for tool in tools_list:
-                schema = getattr(tool, "inputSchema", getattr(tool, "input_schema", {})) or {}
-                tools.append({
-                    "name": tool.name,
-                    "description": tool.description or "",
-                    "inputSchema": schema,
-                })
-            return {
-                "jsonrpc": "2.0",
-                "result": {
-                    "tools": tools
-                },
-                "id": call_id
-            }
-        
-        if method == "tools/call":
-            tool_name = params.get("name")
-            arguments = params.get("arguments", {})
-            
-            if not tool_name:
-                return {
-                    "jsonrpc": "2.0",
-                    "error": {
-                        "code": -32602,
-                        "message": "Missing tool name"
-                    },
-                    "id": call_id
-                }
-            
-            # Call the tool via FastMCP server
-            logger.info(f"MCP calling tool: {tool_name}")
-            content_blocks, result = await mcp_server.call_tool(tool_name, arguments)
-            
-            content = []
-            for block in content_blocks:
-                if hasattr(block, "model_dump"):
-                    content.append(block.model_dump())
-                elif hasattr(block, "text"):
-                    content.append({"type": "text", "text": block.text})
-                else:
-                    content.append({"type": "text", "text": str(block)})
-            if not content:
-                content = [{"type": "text", "text": json.dumps(result, default=str, indent=2)}]
-            
-            return {
-                "jsonrpc": "2.0",
-                "result": {
-                    "content": content
-                },
-                "id": call_id
-            }
-        
-        return {
-            "jsonrpc": "2.0",
-            "error": {
-                "code": -32601,
-                "message": f"Method not found: {method}"
-            },
-            "id": call_id
-        }
-        
-    except Exception as e:
-        logger.error(f"Error in MCP call endpoint: {e}")
-        return {
-            "jsonrpc": "2.0",
-            "error": {
-                "code": -32603,
-                "message": str(e)
-            },
-            "id": body.get("id", str(uuid.uuid4())) if 'body' in locals() else str(uuid.uuid4())
-        }
-
-
-@app.get("/sse")
-async def mcp_sse_stream(request: Request):
-    """MCP Server-Sent Events stream with proper protocol support."""
-    if not mcp_server:
-        raise HTTPException(status_code=503, detail="Server not initialized")
-    
-    async def event_generator():
-        """Generate SSE events for MCP protocol."""
-        # Send endpoint event first: points client to the POST message endpoint (REQUIRED for MCP)
-        yield {
-            "event": "endpoint",
-            "data": "/mcp/v1/call"
-        }
-        
-        # Initial connection message
-        yield {
-            "event": "message",
-            "data": json.dumps({
-                "jsonrpc": "2.0",
-                "method": "notifications/initialized",
-                "params": {}
-            })
-        }
-        
-        # Keep connection alive
-        while True:
-            if await request.is_disconnected():
-                logger.info("MCP SSE client disconnected")
-                break
-            
-            # Send heartbeat
-            yield {
-                "event": "message",
-                "data": json.dumps({
-                    "jsonrpc": "2.0",
-                    "method": "notifications/heartbeat",
-                    "params": {"timestamp": str(uuid.uuid4())}
-                })
-            }
-            
-            # Wait before next heartbeat
-            import asyncio
-            await asyncio.sleep(30)
-    
-    return EventSourceResponse(event_generator())
-
-
-@app.get("/dashboard")
-async def dashboard_redirect():
-    """Redirect to the LearnLoop dashboard."""
-    dashboard_port = os.getenv("LEARNLOOP_DASHBOARD_PORT", "8765")
-    return {
-        "redirect": f"http://localhost:{dashboard_port}",
-        "message": "Dashboard is running on a different port",
-    }
-
-
 def get_agents_rules() -> str:
     from learnloop.integrator import LearnLoopIntegrator
     return LearnLoopIntegrator.CANONICAL_RULES
 
 
-@app.get("/rules", response_class=PlainTextResponse)
+@router.get("/rules", response_class=PlainTextResponse)
 async def get_rules():
     """Get the official LearnLoop AGENTS.md rules."""
     return get_agents_rules()
 
 
-@app.post("/api/record-commit")
+@router.post("/api/record-commit")
 async def api_record_commit(request: Request):
     """Receive commit metadata from local or remote git post-commit hooks."""
     try:
@@ -1148,7 +968,8 @@ async def api_record_commit(request: Request):
         project_id = str(body.get("project_id", "")).strip()
         repo_name = str(body.get("repo", "default")).strip()
         
-        conn = connect(settings.db_path)
+        s = getattr(request.app.state, "settings", None) or Settings.load()
+        conn = connect(s.db_path)
         try:
             if not project_id:
                 row = conn.execute("SELECT id FROM projects ORDER BY created_at ASC LIMIT 1").fetchone()
@@ -1189,11 +1010,11 @@ async def api_record_commit(request: Request):
         return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
 
-@app.get("/setup.ps1", response_class=PlainTextResponse)
+@router.get("/setup.ps1", response_class=PlainTextResponse)
 async def get_setup_ps1(request: Request):
     """Dynamic one-line PowerShell setup script for remote Windows machines."""
     base_url = str(request.base_url).rstrip("/")
-    sse_url = f"{base_url}/sse"
+    mcp_url = f"{base_url}/mcp"
     commit_endpoint = f"{base_url}/api/record-commit"
     raw_rules = get_agents_rules()
     
@@ -1293,7 +1114,7 @@ try {{
     $ccfg = if (Test-Path $cursorPath) {{ Get-Content $cursorPath -Raw | ConvertFrom-Json }} else {{ [pscustomobject]@{{}} }}
     if (-not $ccfg.mcpServers) {{ $ccfg | Add-Member -Name "mcpServers" -MemberType NoteProperty -Value ([pscustomobject]@{{}}) }}
     $cursorDef = [pscustomobject]@{{
-        url = "{base_url}/sse"
+        url = "{base_url}/mcp"
     }}
     $ccfg.mcpServers | Add-Member -Name "learnloop" -MemberType NoteProperty -Value $cursorDef -Force
     $ccfg | ConvertTo-Json -Depth 10 | Set-Content -Path $cursorPath -Encoding utf8
@@ -1325,11 +1146,11 @@ Write-Host "No manual AI prompting needed for commits! Just code and git commit.
     return script
 
 
-@app.get("/setup.sh", response_class=PlainTextResponse)
+@router.get("/setup.sh", response_class=PlainTextResponse)
 async def get_setup_sh(request: Request):
     """Dynamic one-line Bash setup script for remote Mac/Linux machines."""
     base_url = str(request.base_url).rstrip("/")
-    sse_url = f"{base_url}/sse"
+    mcp_url = f"{base_url}/mcp"
     commit_endpoint = f"{base_url}/api/record-commit"
     raw_rules = get_agents_rules()
     
@@ -1423,7 +1244,7 @@ try:
     cp = ".cursor/mcp.json"
     cdata = json.load(open(cp)) if os.path.exists(cp) else {{}}
     cdata.setdefault("mcpServers", {{}})["learnloop"] = {{
-        "url": "{base_url}/sse"
+        "url": "{base_url}/mcp"
     }}
     with open(cp, "w") as f:
         json.dump(cdata, f, indent=2)
@@ -1439,19 +1260,89 @@ echo "Every 'git commit' will now track automatically without manual prompting!"
     return script
 
 
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Create and configure a fresh FastAPI application with an isolated FastMCP instance."""
+    app_settings = settings or Settings.load()
+    mcp = build_server(app_settings)
+    mcp.settings.streamable_http_path = "/"
+
+    # FastMCP internal transport security
+    if hasattr(mcp, "settings") and hasattr(mcp.settings, "transport_security"):
+        ts = mcp.settings.transport_security
+        ts.enable_dns_rebinding_protection = True
+        for h in ("127.0.0.1:*", "localhost:*", "[::1]:*"):
+            if h not in ts.allowed_hosts:
+                ts.allowed_hosts.append(h)
+        for o in ("http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"):
+            if o not in ts.allowed_origins:
+                ts.allowed_origins.append(o)
+        custom_host = os.getenv("LEARNLOOP_HTTP_HOST")
+        if custom_host and custom_host not in ("127.0.0.1", "localhost", "0.0.0.0"):
+            ts.allowed_hosts.append(f"{custom_host}:*")
+            ts.allowed_origins.append(f"http://{custom_host}:*")
+            ts.allowed_origins.append(f"https://{custom_host}:*")
+
+    @asynccontextmanager
+    async def app_lifespan(app_instance: FastAPI):
+        logger.info("Starting LearnLoop HTTP server and Streamable HTTP MCP session manager...")
+        async with mcp.session_manager.run():
+            yield
+        logger.info("Shutting down LearnLoop HTTP server...")
+
+    app_instance = FastAPI(
+        title="LearnLoop HTTP Server",
+        description="HTTP interface for LearnLoop MCP plugin",
+        version="1.0.0",
+        lifespan=app_lifespan,
+    )
+    app_instance.state.mcp = mcp
+    app_instance.state.settings = app_settings
+
+    # Global security middleware enforcing Host and Origin validation across ALL routes
+    app_instance.add_middleware(SecurityValidationMiddleware)
+
+    # Mount FastMCP Streamable HTTP app at /mcp
+    app_instance.mount("/mcp", mcp.streamable_http_app())
+
+    # Include REST and UI routes
+    app_instance.include_router(router)
+
+    # Static assets
+    s_dir = _resolve_static_dir()
+    if s_dir:
+        next_dir = s_dir / "_next"
+        if next_dir.exists():
+            app_instance.mount("/_next", StaticFiles(directory=str(next_dir)), name="next_static")
+
+    return app_instance
+
+
+# Module-level default instances
+settings = Settings.load()
+app = create_app(settings)
+mcp_server = app.state.mcp
+
+
+@asynccontextmanager
+async def lifespan(target_app: FastAPI):
+    """Context manager delegating to the target FastAPI app's configured lifespan."""
+    async with target_app.router.lifespan_context(target_app):
+        yield
+
+
 def main():
     """Main entry point for the HTTP server."""
     parser = argparse.ArgumentParser(description="LearnLoop HTTP Server")
     parser.add_argument(
         "--host",
-        default=os.getenv("LEARNLOOP_HTTP_HOST", "0.0.0.0"),
-        help="Host to bind to (default: 0.0.0.0)",
+        default=os.getenv("LEARNLOOP_HTTP_HOST", "127.0.0.1"),
+        help="Host to bind to (default: 127.0.0.1)",
     )
     parser.add_argument(
         "--port",
         type=int,
-        default=int(os.getenv("LEARNLOOP_HTTP_PORT", "8000")),
-        help="Port to bind to (default: 8000)",
+        default=int(os.getenv("LEARNLOOP_HTTP_PORT", "8765")),
+        help="Port to bind to (default: 8765)",
     )
     parser.add_argument(
         "--reload",
@@ -1462,10 +1353,9 @@ def main():
     args = parser.parse_args()
     
     logger.info(f"Starting LearnLoop HTTP server on {args.host}:{args.port}")
-    logger.info(f"Dashboard available at: http://localhost:{os.getenv('LEARNLOOP_DASHBOARD_PORT', '8765')}")
+    logger.info(f"Dashboard available at: http://{args.host}:{args.port}/")
     logger.info(f"API documentation: http://{args.host}:{args.port}/docs")
-    logger.info(f"MCP SSE endpoint: http://{args.host}:{args.port}/sse")
-    logger.info(f"MCP JSON-RPC: http://{args.host}:{args.port}/mcp/v1/tools")
+    logger.info(f"MCP Streamable HTTP endpoint: http://{args.host}:{args.port}/mcp")
     
     target = "learnloop_http:app" if args.reload else app
     uvicorn.run(

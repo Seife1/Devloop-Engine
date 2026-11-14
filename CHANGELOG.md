@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.12.0] - 2026-11-09
+
+### Added
+- **Canonical Agent Guidance & Discovery Architecture (`src/learnloop/mcp/guidance.py`)**:
+  - Defined single source of truth for agent workflow rules, mission philosophy, and strict 3-tier rule precedence (`Core Verification Invariants` > `Project-Specific Scope Rules` > `General LLM Fallbacks`).
+  - Exposed authoritative read-only MCP resources:
+    - `learnloop://instructions/current` (canonical markdown instructions).
+    - `learnloop://instructions/{version}` (versioned guidance template).
+  - Added `explore_project(action="guidance")` discovery tool returning structured JSON payload with active project context, fallback status, tool/prompt/resource capabilities, and rule precedence hierarchy.
+  - Enriched docstrings across all 4 clustered domain dispatchers (`track_intent`, `manage_reviews`, `manage_knowledge`, `explore_project`) with explicit workflow sequences and direct resource links.
+  - Wired explicit guidance discovery metadata (`resource_uri` and `action`) into session startup and briefing return payloads (`track_intent(action="start_session")`, `track_intent(action="init_project")`, and `manage_reviews(action="briefing")`).
+  - Added thin authoritative guide pointer to `CANONICAL_RULES` in `src/learnloop/integrator.py` while preserving the strict `< 25` lines constraint and zero forbidden keywords.
+
+### Fixed
+- **Automatic Project File Indexing & Auto-Healing Knowledge Registration (`src/learnloop/services/knowledge_service.py`, `src/learnloop/services/tour_service.py`)**:
+  - Resolved issue where newly initialized repositories or repositories without new post-hook commits returned 0 files on `explore_project(action="tour")` and rejected concept registration on existing repository code.
+  - Implemented `sync_project_files` to automatically discover git tracked files (via `git ls-files`) or repository files (excluding `.git`, `node_modules`, `venv`, `__pycache__`) and index a baseline commit snapshot (`origin='backfill'`).
+  - Auto-heals missing paths in `register_knowledge_item`: verifies whether cited files exist on disk in the project repository before raising `ValidationError`, updating the baseline snapshot automatically.
+  - Exposed `explore_project(action="sync")` and `explore_project(action="refresh_index")` to synchronize project files and technology detection on demand.
+  - Hardened `is_ignored` in `src/learnloop/capture/redaction.py` to recursively ignore `.git`, `venv`, `.venv`, `__pycache__`, and `.pytest_cache` directories.
+- **Migration Sequence & Schema Rebuild (`016_explain_attempts_v2.sql`)**:
+  - Restored migration `015` to its immutable original schema (`learner_answer TEXT NOT NULL`, no `key_points_json`, original CHECK constraints).
+  - Created migration `016_explain_attempts_v2.sql` performing a table rebuild on `explain_attempts` to add `key_points_json TEXT NULL`, permit `learner_answer` to be nullable for pending attempts, preserve strict CHECK constraints on graded attempts, and backfill all historical rows from `explanations` into `explain_attempts` as `grader='legacy'` / `mastery_label='legacy-unverified'`.
+  - Rebuilt `latest_defensibility_view` to include `key_points_json` while strictly excluding legacy/unrubriced rows from defensibility proof.
+- **Process-Safe Atomic Migration Runner (`src/learnloop/persistence/db.py`)**:
+  - Isolated each migration file execution inside its own atomic `BEGIN IMMEDIATE ... COMMIT` transaction with `PRAGMA busy_timeout=30000`.
+  - Re-checks `PRAGMA user_version` under the lock before execution to prevent concurrent processes (stdio, daemon, post-commit hook) from racing or throwing `database is locked`.
+  - Safely toggles `PRAGMA foreign_keys=OFF` before table rebuilds and restores foreign keys on commit.
+  - Added unit test verifying two separate OS processes migrating simultaneously without errors.
+- **Actionable Schema-Behind Refusals (`src/learnloop/services/explanation_service.py`, `src/learnloop/mcp/tools/cluster.py`)**:
+  - Added `check_explain_schema_version(conn)` to hard-refuse explain-back calls (`prompt`, `answer`, `explain`, `defensibility`) if `explain_attempts` or `key_points_json` is missing.
+  - Surfaces actionable remediation instructions (`"Run 'learnloop doctor' or upgrade to apply migration 016."`) instead of silent swallows or fallbacks.
+  - Removed silent `try ... except sqlite3.OperationalError: pass` in `knowledge_service.record_explanation`.
+- **System Doctor Schema Verification (`src/learnloop/cli.py`)**:
+  - Step `[2/5]` of `learnloop doctor` now inspects raw database schema version without auto-migrating, checking table definitions and flagging missing columns on `explain_attempts`.
+- **Immutable Migration Checksum Guard (`tests/unit/test_migration_016.py`)**:
+  - Added SHA256 checksum regression test across migrations `001` through `015` to ensure released migrations are never edited in-place.
+
+---
+
 ## [0.11.1] - 2026-11-07
 
 ### Added
@@ -77,7 +117,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Concludes project initialization with a live reachability probe against the hosted daemon, displaying live latency and active capabilities.
 
 ### Changed
-- **Universal Streamable HTTP / SSE IDE Integration**: Updated `get_mcp_config` in `src/learnloop/integrator.py` to default to streamable HTTP (`/mcp`) and SSE (`/sse`) across VS Code, Cursor, Windsurf, and Claude Desktop, eliminating brittle stdio shell translation across OS boundaries.
+- **Universal Streamable HTTP IDE Integration**: Updated `get_mcp_config` in `src/learnloop/integrator.py` to default to streamable HTTP (/mcp) across VS Code, Cursor, Windsurf, and Claude Desktop.
 
 ---
 

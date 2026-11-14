@@ -30,6 +30,42 @@ def test_uninstall_from_json_preserves_other_servers(tmp_path: Path) -> None:
     assert updated_data["editor.tabSize"] == 2
 
 
+def test_uninstall_from_json_removes_from_vscode_servers_key(tmp_path: Path) -> None:
+    config_file = tmp_path / "mcp.json"
+    initial_data = {
+        "servers": {
+            "github": {"type": "stdio", "command": "gh", "args": ["mcp"]},
+            "learnloop": {"type": "stdio", "command": "learnloop", "args": ["serve"]},
+        }
+    }
+    config_file.write_text(json.dumps(initial_data, indent=2), encoding="utf-8")
+
+    result = LearnLoopIntegrator._uninstall_from_json(config_file)
+    assert result is True
+
+    updated_data = json.loads(config_file.read_text(encoding="utf-8"))
+    assert "learnloop" not in updated_data["servers"]
+    assert "github" in updated_data["servers"]
+
+
+def test_uninstall_from_json_removes_from_zed_context_servers_key(tmp_path: Path) -> None:
+    config_file = tmp_path / "settings.json"
+    initial_data = {
+        "context_servers": {
+            "github": {"command": {"path": "gh", "args": ["mcp"]}},
+            "learnloop": {"command": {"path": "learnloop", "args": ["serve"]}},
+        }
+    }
+    config_file.write_text(json.dumps(initial_data, indent=2), encoding="utf-8")
+
+    result = LearnLoopIntegrator._uninstall_from_json(config_file)
+    assert result is True
+
+    updated_data = json.loads(config_file.read_text(encoding="utf-8"))
+    assert "learnloop" not in updated_data["context_servers"]
+    assert "github" in updated_data["context_servers"]
+
+
 def test_uninstall_from_json_non_existent(tmp_path: Path) -> None:
     non_existent = tmp_path / "does_not_exist.json"
     assert LearnLoopIntegrator._uninstall_from_json(non_existent) is False
@@ -165,3 +201,69 @@ def test_uninstall_vscode_preserves_custom_copilot_locations(tmp_path: Path, mon
     assert "~/.learnloop/rules" not in locs
     assert locs[".github/instructions"] is True
     assert locs["C:\\MyCustomRules"] is True
+
+
+def test_uninstall_cursor_preserves_other_user_hooks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+
+    hooks_file = fake_home / ".cursor" / "hooks.json"
+    hooks_file.parent.mkdir(parents=True)
+    initial_data = {
+        "version": 1,
+        "hooks": {
+            "sessionStart": [
+                {"command": "echo 'keep me'"},
+                {"command": "learnloop briefing --brief"},
+            ],
+            "beforeFileSave": [{"command": "ruff format"}],
+        },
+    }
+    hooks_file.write_text(json.dumps(initial_data, indent=2), encoding="utf-8")
+
+    integrator = LearnLoopIntegrator(project_root=tmp_path)
+    cleaned = integrator.uninstall_ide("cursor")
+    assert hooks_file in cleaned
+
+    updated = json.loads(hooks_file.read_text(encoding="utf-8"))
+    assert updated["version"] == 1
+    assert updated["hooks"]["sessionStart"] == [{"command": "echo 'keep me'"}]
+    assert updated["hooks"]["beforeFileSave"] == [{"command": "ruff format"}]
+
+
+def test_uninstall_claude_preserves_other_user_settings_and_hooks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+
+    settings_file = fake_home / ".claude" / "settings.json"
+    settings_file.parent.mkdir(parents=True)
+    initial_data = {
+        "theme": "dark",
+        "verbose": True,
+        "hooks": {
+            "SessionStart": [
+                {
+                    "matcher": "resume",
+                    "hooks": [{"type": "command", "command": "echo 'keep me'"}],
+                },
+                {
+                    "matcher": "startup|resume",
+                    "hooks": [{"type": "command", "command": "learnloop briefing --brief"}],
+                },
+            ]
+        },
+    }
+    settings_file.write_text(json.dumps(initial_data, indent=2), encoding="utf-8")
+
+    integrator = LearnLoopIntegrator(project_root=tmp_path)
+    cleaned = integrator.uninstall_ide("claude")
+    assert settings_file in cleaned
+
+    updated = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert updated["theme"] == "dark"
+    assert updated["verbose"] is True
+    session_starts = updated["hooks"]["SessionStart"]
+    assert len(session_starts) == 1
+    assert session_starts[0]["matcher"] == "resume"

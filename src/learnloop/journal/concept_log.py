@@ -41,7 +41,7 @@ def is_safe_to_write_concepts(repo_path: Path | str) -> tuple[bool, Path | None,
 
     Ghost Mode (Zero-Pollution Guarantee):
     1. If repo contains an existing .learn/ directory, concepts.md is written to <repo>/.learn/concepts.md.
-    2. Otherwise, concepts.md is written to user_data_dir("learnloop")/workspaces/<slug>/concepts.md,
+    2. Otherwise, concepts.md is written to ~/.learnloop/workspaces/<slug>/concepts.md,
        leaving the workspace 100% clean with zero files or folders created in the repository.
     """
     try:
