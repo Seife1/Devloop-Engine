@@ -6,9 +6,21 @@ export const metadata = {
 export default function ChangelogPage() {
   const releases = [
     {
+      version: "v0.12.0",
+      date: "November 9, 2026",
+      tag: "Latest",
+      summary: "Process-Safe SQLite Migrations, Baseline File Indexing & In-Band Guidance Discovery",
+      changes: [
+        "Delivered canonical agent guidance over MCP resources (learnloop://instructions/current) and verifiable capability discovery via explore_project(action='guidance').",
+        "Implemented automatic repository baseline file indexing (sync_project_files) and auto-healing knowledge registration on existing repository files.",
+        "Rebuilt explain_attempts table via migration 016 (016_explain_attempts_v2.sql) with process-safe atomic migration runner and immutable checksum guard for migrations 001-015.",
+        "Hardened system reachability doctor (learnloop doctor) with 5-phase verification covering topology, schema integrity, git hooks, IDE stdio configs, and stdio MCP handshake.",
+      ],
+    },
+    {
       version: "v0.7.1",
       date: "November 3, 2026",
-      tag: "Latest",
+      tag: "Stable",
       summary: "Cross-Platform Distribution Engine Hardening & Docker Containerization",
       changes: [
         "Resolved remote setup script syntax error in /setup.sh endpoint in http_server.py.",
