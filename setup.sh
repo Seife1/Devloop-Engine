@@ -63,6 +63,43 @@ case "$OS" in
     ;;
 esac
 
+# Download a release binary to a temp file, verify its SHA-256 against the release's checksums.txt,
+# and only then move it into place. On any problem, set FALLBACK_REASON and return 1 so the caller
+# can say why it is installing from source instead.
+FALLBACK_REASON=""
+download_verified_binary() {
+  local asset="$1" dest="$2"
+  local base="${LEARNLOOP_RELEASE_BASE:-https://github.com/Seife1/Devloop-Engine/releases/latest/download}"
+  local tmp
+  tmp="$(mktemp -d 2>/dev/null)" || { FALLBACK_REASON="could not create a temporary directory"; return 1; }
+
+  if ! curl -fsSL "$base/$asset" -o "$tmp/$asset" 2>/dev/null; then
+    FALLBACK_REASON="no prebuilt binary is published for this release ($asset)"
+    rm -rf "$tmp"; return 1
+  fi
+  if ! curl -fsSL "$base/checksums.txt" -o "$tmp/checksums.txt" 2>/dev/null; then
+    FALLBACK_REASON="the release has no checksums.txt, so the download cannot be verified"
+    rm -rf "$tmp"; return 1
+  fi
+
+  local expected actual
+  expected="$(awk -v a="$asset" '$2 == a || $2 == "*" a { print $1; exit }' "$tmp/checksums.txt")"
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$tmp/$asset" | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    actual="$(shasum -a 256 "$tmp/$asset" | awk '{print $1}')"
+  else
+    FALLBACK_REASON="no sha256sum/shasum tool available to verify the download"
+    rm -rf "$tmp"; return 1
+  fi
+  if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+    FALLBACK_REASON="checksum mismatch for $asset (refusing to install an unverified binary)"
+    rm -rf "$tmp"; return 1
+  fi
+
+  mv "$tmp/$asset" "$dest" && rm -rf "$tmp"
+}
+
 BIN_DIR="$HOME/.learnloop/bin"
 mkdir -p "$BIN_DIR"
 EXE_PATH="$BIN_DIR/learnloop"
@@ -78,15 +115,25 @@ if [ -f "$LOCAL_DIST" ]; then
   INSTALL_SUCCESS=true
 elif [ "$DOWNLOAD_BINARY" = true ]; then
   echo -e "\033[36m[1/3] Standalone binary & environment check ($OS $ARCH)...\033[0m"
-  RELEASE_URL="https://github.com/Seife1/Devloop-Engine/releases/latest/download/$ASSET_NAME"
-  if curl -fsSL "$RELEASE_URL" -o "$EXE_PATH" 2>/dev/null; then
-    echo -e "\033[32m      [OK] Downloaded $ASSET_NAME\033[0m"
+  if download_verified_binary "$ASSET_NAME" "$EXE_PATH"; then
+    echo -e "\033[32m      [OK] Downloaded and verified $ASSET_NAME (SHA-256)\033[0m"
     INSTALL_SUCCESS=true
   fi
+elif [ "$DOWNLOAD_BINARY" = false ]; then
+  FALLBACK_REASON="no prebuilt binary for $OS/$ARCH"
 fi
 
 if [ "$INSTALL_SUCCESS" = false ]; then
   echo -e "\033[36m[1/3] Setting up environment...\033[0m"
+  if [ -n "$FALLBACK_REASON" ]; then
+    echo -e "\033[33m      Installing from source instead: $FALLBACK_REASON.\033[0m"
+    echo -e "\033[90m      This needs git and internet access and takes about a minute.\033[0m"
+  fi
+  if ! command -v git >/dev/null 2>&1; then
+    echo -e "\033[31m  Error: git is required to install LearnLoop from source, and was not found.\033[0m"
+    echo -e "\033[31m  Install git (https://git-scm.com/downloads) and run this installer again.\033[0m"
+    exit 1
+  fi
   if ! command -v uv >/dev/null 2>&1; then
     echo -e "      * Bootstrapping standalone package engine (uv)..."
     curl -LsSf https://astral.sh/uv/install.sh 2>/dev/null | env CARGO_DIST_FORCE_INSTALL=true sh >/dev/null 2>&1 || true

@@ -59,20 +59,65 @@ if ($localDist -and (Test-Path $localDist)) {
     $installed = $true
 } else {
     Write-Host "[1/3] Standalone binary & environment check (Windows $arch)..." -ForegroundColor Cyan
-    $releaseUrl = "https://github.com/Seife1/Devloop-Engine/releases/latest/download/learnloop-windows-x64.exe"
+    $assetName = "learnloop-windows-x64.exe"
+    $releaseBase = if ($env:LEARNLOOP_RELEASE_BASE) { $env:LEARNLOOP_RELEASE_BASE } else { "https://github.com/Seife1/Devloop-Engine/releases/latest/download" }
+    $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("learnloop-" + [Guid]::NewGuid().ToString("N"))
+    $fallbackReason = $null
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -Uri $releaseUrl -OutFile $exePath -UseBasicParsing -ErrorAction Stop
-        Write-Host "      [OK] Downloaded standalone binary" -ForegroundColor Green
-        $installed = $true
+        New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+        $tmpExe = Join-Path $tmpDir $assetName
+        $tmpSums = Join-Path $tmpDir "checksums.txt"
+        try {
+            Invoke-WebRequest -Uri "$releaseBase/$assetName" -OutFile $tmpExe -UseBasicParsing -ErrorAction Stop
+        } catch {
+            $fallbackReason = "no prebuilt binary is published for this release ($assetName)"
+        }
+        if (-not $fallbackReason) {
+            try {
+                Invoke-WebRequest -Uri "$releaseBase/checksums.txt" -OutFile $tmpSums -UseBasicParsing -ErrorAction Stop
+            } catch {
+                $fallbackReason = "the release has no checksums.txt, so the download cannot be verified"
+            }
+        }
+        if (-not $fallbackReason) {
+            $expected = $null
+            foreach ($line in (Get-Content $tmpSums)) {
+                if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$' -and $Matches[2] -eq $assetName) {
+                    $expected = $Matches[1]
+                    break
+                }
+            }
+            $actual = (Get-FileHash -Path $tmpExe -Algorithm SHA256).Hash
+            if (-not $expected -or ($expected -ne $actual)) {
+                $fallbackReason = "checksum mismatch for $assetName (refusing to install an unverified binary)"
+            }
+        }
+        if (-not $fallbackReason) {
+            Move-Item -Path $tmpExe -Destination $exePath -Force
+            Write-Host "      [OK] Downloaded and verified standalone binary (SHA-256)" -ForegroundColor Green
+            $installed = $true
+        }
     } catch {
-        # Fall back to package engine silently
+        $fallbackReason = "binary download failed: $($_.Exception.Message)"
+    } finally {
+        Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($fallbackReason) {
+        Write-Host "      Installing from source instead: $fallbackReason." -ForegroundColor Yellow
+        Write-Host "      This needs git and internet access and takes about a minute." -ForegroundColor DarkGray
     }
 }
 
 if (-not $installed) {
     Write-Host "[1/3] Setting up environment..." -ForegroundColor Cyan
     $pyInstalled = $false
+
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        Write-Host "  Error: git is required to install LearnLoop from source, and was not found." -ForegroundColor Red
+        Write-Host "  Install Git for Windows (https://git-scm.com/download/win) and run this installer again." -ForegroundColor Red
+        exit 1
+    }
 
     # 1. Primary: If uv is installed, use it
     if (Get-Command uv -ErrorAction SilentlyContinue) {

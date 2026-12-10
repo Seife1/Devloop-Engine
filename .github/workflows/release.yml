@@ -13,11 +13,12 @@ jobs:
   build:
     name: Build (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-22.04   # oldest supported image: PyInstaller binaries need the build glibc or newer
             platform: linux-x64
             asset_name: learnloop-linux-x64
             binary_src: dist/learnloop
@@ -25,11 +26,11 @@ jobs:
             platform: windows-x64
             asset_name: learnloop-windows-x64.exe
             binary_src: dist/learnloop.exe
-          - os: macos-latest
+          - os: macos-15       # Apple silicon (arm64)
             platform: darwin-arm64
             asset_name: learnloop-darwin-arm64
             binary_src: dist/learnloop
-          - os: macos-13
+          - os: macos-15-intel # Intel (x64); macos-13 was retired
             platform: darwin-x64
             asset_name: learnloop-darwin-x64
             binary_src: dist/learnloop
@@ -54,6 +55,11 @@ jobs:
 
       - name: Build Binary
         run: python scripts/build_binary.py
+
+      - name: Smoke test binary
+        shell: bash
+        run: |
+          "${{ matrix.binary_src }}" --help
 
       - name: Rename Release Asset (Windows)
         if: runner.os == 'Windows'
@@ -80,7 +86,11 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: build
-    runs-on: ubuntu-latest
+    # Publish whichever platforms built. A missing platform only means its users fall back to the
+    # source install (the installers say so); it must not block everyone else.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -90,6 +100,12 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      - name: Require at least one binary
+        run: |
+          count=$(find dist -maxdepth 1 -type f -name 'learnloop-*' | wc -l)
+          echo "binaries to publish: $count"
+          test "$count" -ge 1
 
       - name: Generate Checksums
         working-directory: dist

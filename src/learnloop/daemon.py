@@ -193,15 +193,9 @@ def ensure_daemon(
         }
 
     # Prepare command to launch daemon in background
-    cmd = [
-        sys.executable,
-        "-m",
-        "learnloop.http_server",
-        "--host",
-        host,
-        "--port",
-        str(port),
-    ]
+    from learnloop.selfcmd import http_server_command
+
+    cmd = http_server_command(host, port)
 
     kwargs: dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
@@ -351,7 +345,9 @@ def probe_endpoint(base_url: str = f"http://127.0.0.1:{DEFAULT_PORT}", timeout: 
 
 def probe_stdio_mcp(timeout: float = 5.0) -> dict[str, Any]:
     """Spawn learnloop serve over stdio, perform JSON-RPC initialize and tools/list."""
-    cmd = [sys.executable, "-m", "learnloop", "serve"]
+    from learnloop.selfcmd import self_command
+
+    cmd = [*self_command(), "serve"]
     proc = None
     try:
         proc = subprocess.Popen(

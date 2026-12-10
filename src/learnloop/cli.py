@@ -225,14 +225,9 @@ def cmd_setup(port: int = 8765, open_browser: bool = True, use_gui: bool = True)
 def spawn_queue_processor(repo: Path) -> None:
     """Spawn a detached background process to ingest queue and update briefing without blocking git."""
     try:
-        cmd = [
-            sys.executable,
-            "-m",
-            "learnloop",
-            "process-queue",
-            "--repo",
-            str(repo.resolve()),
-        ]
+        from learnloop.selfcmd import self_command
+
+        cmd = [*self_command(), "process-queue", "--repo", str(repo.resolve())]
         kwargs: dict[str, Any] = {
             "stdin": subprocess.DEVNULL,
             "stdout": subprocess.DEVNULL,
