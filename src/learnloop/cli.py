@@ -660,6 +660,8 @@ def cmd_init(
     else:
         sys.stdout.write(f"      {c_dim}[Skipped IDE integration (--no-integrate)]{c_reset}\n")
 
+    cg_status = _write_codegraph_status(repo, use_color=use_color)
+
     # [4/4] Reachability & Live Capabilities Verification
     sys.stdout.write(f"\n{c_cyan}[4/4] Verifying MCP Reachability & Live Capabilities...{c_reset}\n")
     topo = detect_topology()
@@ -691,6 +693,9 @@ def cmd_init(
     sys.stdout.write(f"  {c_yellow}-> WHAT TO ASK YOUR AI IN EDITOR CHAT:{c_reset}\n")
     sys.stdout.write(f"     * {c_cyan}\"Give me a tour of this project\"{c_reset}   (Codebase walkthrough)\n")
     sys.stdout.write(f"     * {c_cyan}\"Teach me how this works\"{c_reset}          (Targeted practice)\n\n")
+    if cg_status and cg_status["state"] in ("not_indexed", "unrecognized_index"):
+        sys.stdout.write(f"  {c_yellow}-> ONE MORE STEP TO CUT AI TOKEN USE:{c_reset}\n")
+        sys.stdout.write(f"     * {c_cyan}codegraph init{c_reset}                      (index this repo for your AI)\n\n")
     sys.stdout.write(f"  {c_yellow}-> COMMANDS IN THIS TERMINAL:{c_reset}\n")
     sys.stdout.write(f"     * {c_cyan}learnloop briefing{c_reset}                 (Calm 2-min catch-up)\n")
     sys.stdout.write(f"     * {c_cyan}learnloop dashboard{c_reset}                (Open mission control UI)\n")
@@ -698,6 +703,27 @@ def cmd_init(
     sys.stdout.write(f"  {c_green}+-------------------------------------------------------------+{c_reset}\n\n")
 
     return exit_code
+
+
+def _write_codegraph_status(repo: Path, indent: str = "      ", *, use_color: bool = False) -> dict[str, Any] | None:
+    """Print one CodeGraph status line (+ next step when actionable). Never raises."""
+    try:
+        from learnloop.services.codegraph_service import get_codegraph_status
+
+        status = get_codegraph_status(repo)
+    except Exception:  # noqa: BLE001 - status is advisory; never break init/doctor
+        return None
+    green, yellow, dim, reset = ("\033[32m", "\033[33m", "\033[90m", "\033[0m") if use_color else ("", "", "", "")
+    state = status["state"]
+    if state == "indexed":
+        sys.stdout.write(f"{indent}{green}[OK]{reset} CodeGraph: {status['message']}\n")
+    elif state == "not_installed":
+        sys.stdout.write(f"{indent}{dim}CodeGraph: {status['message']}{reset}\n")
+    else:
+        sys.stdout.write(f"{indent}{yellow}[!] CodeGraph:{reset} {status['message']}\n")
+    if status.get("next_step"):
+        sys.stdout.write(f"{indent}    -> {status['next_step']}\n")
+    return status
 
 
 def _validate_ide_mcp_config(integrator: Any, ide: str, repo: Path) -> tuple[bool, str, Path | None]:
@@ -1070,6 +1096,8 @@ def cmd_doctor(repo: Path | None = None, ide: str | None = None) -> int:
                     )
                 else:
                     sys.stdout.write("\n")
+                _write_codegraph_status(repo, use_color=use_color)
+                sys.stdout.write("\n")
             else:
                 if ide:  # Explicitly requested via --ide
                     sys.stdout.write(f"      {c_yellow}[!] ERROR: {detail}{c_reset}\n\n")

@@ -368,3 +368,49 @@ class CodeGraphService:
         except (sqlite3.Error, OSError) as exc:
             log.debug("CodeGraph get_stats failed: %s", exc)
             return {"available": False, "error": str(exc)}
+
+
+def get_codegraph_status(repo_path: Path) -> dict[str, Any]:
+    """Describe where a repo stands with CodeGraph, and the single next step for the user.
+
+    state is one of:
+      - "indexed":            index present and readable (token savings are active)
+      - "not_indexed":        CodeGraph is installed but this repo has no index yet
+      - "unrecognized_index": a .codegraph/codegraph.db exists but does not match the expected schema
+      - "not_installed":      no CodeGraph binary found (CodeGraph is optional)
+    """
+    from learnloop.integrator import LearnLoopIntegrator
+
+    cg = CodeGraphService(repo_path)
+    resolved = LearnLoopIntegrator._resolve_codegraph_command()
+    binary = resolved[0] if resolved else None
+
+    if cg.db_path.exists():
+        if cg.is_available:
+            stats = cg.get_stats()
+            return {
+                "state": "indexed",
+                "binary": binary,
+                "symbol_count": stats.get("symbol_count", 0),
+                "message": f"indexed ({stats.get('symbol_count', 0)} symbols)",
+                "next_step": None if binary else "Install CodeGraph (npm i -g @colbymchenry/codegraph) and re-run `learnloop init` so your AI can query it.",
+            }
+        return {
+            "state": "unrecognized_index",
+            "binary": binary,
+            "message": "an index exists but its schema is not recognized",
+            "next_step": "Run `codegraph init` again to rebuild it, or update CodeGraph.",
+        }
+    if binary:
+        return {
+            "state": "not_indexed",
+            "binary": binary,
+            "message": "installed, but this repo is not indexed",
+            "next_step": "Run `codegraph init` in this repo so your AI can look up code without grepping or reading whole files.",
+        }
+    return {
+        "state": "not_installed",
+        "binary": None,
+        "message": "not installed (optional)",
+        "next_step": "Optional, saves AI tokens: `npm i -g @colbymchenry/codegraph`, then `codegraph init` in this repo.",
+    }

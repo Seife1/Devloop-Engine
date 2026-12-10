@@ -173,6 +173,7 @@ else
   # Ask only when a person can answer (works for `curl | sh` too); never block non-interactive runs.
   if [ -r /dev/tty ]; then
     echo -e "\033[90m   This runs the upstream installer from the CodeGraph repo's main branch.\033[0m"
+    echo -e "\033[90m   Note: CodeGraph is a separate tool and reports anonymous usage stats unless you run: codegraph telemetry off\033[0m"
     printf "  Install CodeGraph? (y/N): "
     read -r INSTALL_CG < /dev/tty || INSTALL_CG="n"
   fi
@@ -210,7 +211,7 @@ echo -e "\033[1;37m  * Executable:      $EXE_PATH\033[0m"
 echo -e "\033[1;37m  * User PATH:       ~/.learnloop/bin permanently added\033[0m"
 echo -e "\033[1;37m  * Architecture:    100% Local SQLite - Zero telemetry sent\033[0m"
 if [ "$CG_INSTALLED" = true ]; then
-  echo -e "\033[36m  * CodeGraph:       Installed (AST intelligence active)\033[0m"
+  echo -e "\033[36m  * CodeGraph:       Installed - run `codegraph init` in each project to index it\033[0m"
 else
   echo -e "\033[90m  * CodeGraph:       Not installed (optional)\033[0m"
 fi

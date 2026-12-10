@@ -169,6 +169,7 @@ if (Get-Command codegraph -ErrorAction SilentlyContinue) {
     # Ask only when a person can answer; never block non-interactive runs.
     if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
         Write-Host "   This runs the upstream installer from the CodeGraph repo's main branch." -ForegroundColor DarkGray
+        Write-Host "   Note: CodeGraph is a separate tool and reports anonymous usage stats unless you run: codegraph telemetry off" -ForegroundColor DarkGray
         $installCg = Read-Host "  Install CodeGraph? (y/N)"
     }
     if ($installCg -eq 'y' -or $installCg -eq 'Y') {
@@ -210,7 +211,7 @@ Write-Host "  * Executable:      $exePath" -ForegroundColor White
 Write-Host "  * User PATH:       ~/.learnloop/bin permanently added" -ForegroundColor White
 Write-Host "  * Architecture:    100% Local SQLite - Zero telemetry sent" -ForegroundColor White
 if ($cgInstalled) {
-    Write-Host "  * CodeGraph:       Installed (AST intelligence active)" -ForegroundColor Cyan
+    Write-Host "  * CodeGraph:       Installed - run `codegraph init` in each project to index it" -ForegroundColor Cyan
 } else {
     Write-Host "  * CodeGraph:       Not installed (optional: irm .../install.ps1 | iex)" -ForegroundColor DarkGray
 }
