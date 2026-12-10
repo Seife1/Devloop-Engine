@@ -266,3 +266,25 @@ def test_cmd_doctor_schema_detection(tmp_path: Path, monkeypatch, capsys):
         out_latest = capsys.readouterr().out
         assert "Schema:      v17" in out_latest
         assert "100% Local SQLite database healthy" in out_latest
+
+
+def test_concurrent_migrations_four_processes_fresh_db(tmp_path: Path):
+    """Four processes creating and migrating a brand-new DB at once must all succeed.
+
+    Regression: version check and migration script ran in separate transactions, so a second
+    process could re-run an ALTER TABLE ("duplicate column name"); and the first WAL switch on a
+    new file could raise "database is locked".
+    """
+    script = (
+        "import sys; from learnloop.persistence.db import connect; "
+        "c = connect(sys.argv[1]); assert c.execute('PRAGMA user_version').fetchone()[0] == 17"
+    )
+    for rnd in range(3):
+        db_file = tmp_path / f"fresh_{rnd}.db"
+        procs = [
+            subprocess.Popen([sys.executable, "-c", script, str(db_file)], stderr=subprocess.PIPE)
+            for _ in range(4)
+        ]
+        for p in procs:
+            _, err = p.communicate(timeout=60)
+            assert p.returncode == 0, err.decode()

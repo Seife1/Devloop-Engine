@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import fnmatch
+import logging
 import re
 import sqlite3
+from pathlib import Path
 from typing import Any
 
 from learnloop.services.capture_service import require_project
@@ -124,7 +126,6 @@ def get_project_tour(
     topological_entrypoints: list[dict[str, Any]] = []
     band_counts: dict[str, int] = {}
     try:
-        from pathlib import Path
         repo_row = conn.execute("SELECT repo_path FROM projects WHERE id=?", (project_id,)).fetchone()
         if repo_row and repo_row["repo_path"]:
             from learnloop.services.codegraph_service import CodeGraphService
@@ -146,8 +147,8 @@ def get_project_tour(
                     for s in cg_bands.get("basic", [])[:15]
                 ]
                 graph_enhanced = True
-    except Exception as exc:
-        pass
+    except Exception as exc:  # noqa: BLE001 - CodeGraph is optional; never break the tour
+        logging.getLogger(__name__).warning("CodeGraph tour enrichment skipped: %s", exc)
 
     bundle: dict[str, Any] = {
         "project_id": project_id,

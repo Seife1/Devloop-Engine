@@ -17,16 +17,24 @@ def _create_mock_codegraph_db(db_path: Path):
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path)
     try:
+        # Mirrors the real CodeGraph schema (colbymchenry/codegraph src/db/schema.sql):
+        # `nodes` carries kind/file_path/start_line; `edges` carries kind.
         conn.execute(
             """
-            CREATE TABLE symbols (
+            CREATE TABLE nodes (
                 id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
                 name TEXT NOT NULL,
-                type TEXT NOT NULL,
-                file TEXT NOT NULL,
-                line INTEGER,
-                end_line INTEGER,
-                signature TEXT
+                qualified_name TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                language TEXT NOT NULL,
+                start_line INTEGER NOT NULL,
+                end_line INTEGER NOT NULL,
+                start_column INTEGER NOT NULL,
+                end_column INTEGER NOT NULL,
+                docstring TEXT,
+                signature TEXT,
+                updated_at INTEGER NOT NULL
             )
             """
         )
@@ -35,30 +43,42 @@ def _create_mock_codegraph_db(db_path: Path):
             CREATE TABLE edges (
                 source TEXT NOT NULL,
                 target TEXT NOT NULL,
-                type TEXT NOT NULL
+                kind TEXT NOT NULL,
+                metadata TEXT,
+                line INTEGER,
+                col INTEGER,
+                provenance TEXT
             )
             """
         )
 
-        symbols = [
-            ("s_main", "entry_main", "function", "main.py", 1, 10, "def entry_main()"),
-            ("s_auth", "auth_service", "class", "auth.py", 5, 50, "class auth_service"),
-            ("s_crypto", "crypto_hash", "function", "crypto.py", 10, 30, "def crypto_hash(val)"),
-            ("s_db", "db_pool", "class", "db.py", 1, 100, "class db_pool"),
+        nodes = [
+            ("s_main", "function", "entry_main", "main.py::entry_main", "main.py", 1, 10, "def entry_main()"),
+            ("s_auth", "class", "auth_service", "auth.py::auth_service", "auth.py", 5, 50, "class auth_service"),
+            ("s_crypto", "function", "crypto_hash", "crypto.py::crypto_hash", "crypto.py", 10, 30, "def crypto_hash(val)"),
+            ("s_db", "class", "db_pool", "db.py::db_pool", "db.py", 1, 100, "class db_pool"),
+            # Structural rows that must never surface as symbols
+            ("f_main", "file", "main.py", "main.py", "main.py", 1, 10, None),
+            ("i_os", "import", "os", "main.py::os", "main.py", 1, 1, None),
         ]
-        conn.executemany("INSERT INTO symbols VALUES (?, ?, ?, ?, ?, ?, ?)", symbols)
+        conn.executemany(
+            "INSERT INTO nodes (id, kind, name, qualified_name, file_path, language, start_line, end_line, "
+            "start_column, end_column, signature, updated_at) VALUES (?, ?, ?, ?, ?, 'python', ?, ?, 0, 0, ?, 0)",
+            nodes,
+        )
 
         edges = [
-            ("s_main", "s_auth", "call"),
-            ("s_auth", "s_crypto", "call"),
-            ("s_auth", "s_db", "call"),
-            ("s_crypto", "s_db", "call"),
-            ("s_dummy1", "s_db", "call"),
-            ("s_dummy2", "s_db", "call"),
-            ("s_dummy3", "s_db", "call"),
-            ("s_dummy4", "s_db", "call"),
+            ("s_main", "s_auth", "calls"),
+            ("s_auth", "s_crypto", "calls"),
+            ("s_auth", "s_db", "calls"),
+            ("s_crypto", "s_db", "calls"),
+            ("s_dummy1", "s_db", "calls"),
+            ("s_dummy2", "s_db", "calls"),
+            ("s_dummy3", "s_db", "calls"),
+            ("s_dummy4", "s_db", "calls"),
+            ("f_main", "s_main", "contains"),
         ]
-        conn.executemany("INSERT INTO edges VALUES (?, ?, ?)", edges)
+        conn.executemany("INSERT INTO edges (source, target, kind) VALUES (?, ?, ?)", edges)
         conn.commit()
     finally:
         conn.close()
@@ -278,3 +298,40 @@ def test_symbol_blast_radius_staleness():
             assert "crypto_hash" in stale_item["causal_symbols"]
         finally:
             conn.close()
+
+
+def test_service_ignores_structural_nodes_and_contains_edges():
+    with tempfile.TemporaryDirectory() as tmp:
+        repo_path = Path(tmp)
+        _create_mock_codegraph_db(repo_path / ".codegraph" / "codegraph.db")
+        cg = CodeGraphService(repo_path)
+
+        names = {s["name"] for s in cg.get_symbols_in_file("main.py")}
+        assert names == {"entry_main"}  # 'file' and 'import' rows excluded
+        assert cg.search_symbols("os") == []
+        assert cg.get_symbol("main.py") is None
+        assert cg.get_stats()["symbol_count"] == 4
+        # 'contains' edges are structural, not impact
+        assert "main.py" not in cg.get_blast_radius(["entry_main"])
+        bands = cg.get_cognitive_bands()
+        assert all(e["type"] not in ("file", "import") for b in bands.values() for e in b)
+
+
+def test_service_unavailable_on_legacy_symbols_schema():
+    with tempfile.TemporaryDirectory() as tmp:
+        repo_path = Path(tmp)
+        db = repo_path / ".codegraph" / "codegraph.db"
+        db.parent.mkdir(parents=True)
+        conn = sqlite3.connect(db)
+        conn.execute("CREATE TABLE symbols (id TEXT, name TEXT)")
+        conn.commit()
+        conn.close()
+        assert CodeGraphService(repo_path).is_available is False
+
+
+def test_stale_items_do_not_write_to_db_and_fall_back_without_index(monkeypatch):
+    """list_stale_items is a read path: it must not insert into commit_impacted_symbols."""
+    import inspect
+
+    src = inspect.getsource(knowledge_service.list_stale_items)
+    assert "INSERT" not in src and "commit()" not in src

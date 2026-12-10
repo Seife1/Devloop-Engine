@@ -370,7 +370,7 @@ def register_knowledge_item(
                     )
                     anchored_symbols.append(ts)
         except Exception as exc:
-            log.debug("CodeGraph symbol anchoring skipped: %s", exc)
+            log.warning("CodeGraph symbol anchoring skipped: %s", exc)
 
     conn.commit()
 
@@ -727,11 +727,24 @@ def list_stale_items(
         if proj_row and proj_row["repo_path"]:
             cg = CodeGraphService(Path(proj_row["repo_path"]))
     except Exception as exc:
-        log.debug("CodeGraph service init skipped in list_stale_items: %s", exc)
+        log.warning("CodeGraph service init skipped in list_stale_items: %s", exc)
 
     has_symbols_table = bool(
         conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='item_symbols'").fetchone()
     )
+
+    # Per-commit (modified symbols, transitive blast radius), computed at most once per call
+    # and shared across all items. Each lookup opens a CodeGraph connection, so this avoids
+    # O(commits x items) queries.
+    commit_impact_cache: dict[str, tuple[list[str], set[str]]] = {}
+    cg_ready = bool(cg and cg.is_available)
+
+    def _commit_impact(c: dict[str, Any]) -> tuple[list[str], set[str]]:
+        sha = str(c.get("sha", ""))
+        if sha not in commit_impact_cache:
+            mod = cg.get_modified_symbols_in_files(c.get("files", []))
+            commit_impact_cache[sha] = (mod, cg.get_blast_radius(mod) if mod else set())
+        return commit_impact_cache[sha]
 
     for item in items:
         item_files = [
@@ -755,7 +768,7 @@ def list_stale_items(
         impacted_symbols: list[str] = []
         causal_symbols: list[str] = []
 
-        if cg and cg.is_available and item_symbols and item["baseline_committed_at"]:
+        if cg_ready and item_symbols and item["baseline_committed_at"]:
             cg_changing: list[dict[str, Any]] = []
             for c in commits:
                 c_at = str(c.get("committed_at", ""))
@@ -764,11 +777,10 @@ def list_stale_items(
                 c_files = c.get("files", [])
                 if not c_files:
                     continue
-                mod_syms = cg.get_modified_symbols_in_files(c_files)
+                mod_syms, blast_radius = _commit_impact(c)
                 if not mod_syms:
                     continue
                 direct_hits = set(item_symbols) & set(mod_syms)
-                blast_radius = cg.get_blast_radius(mod_syms)
                 transitive_hits = set(item_symbols) & blast_radius
 
                 if direct_hits or transitive_hits:
@@ -783,22 +795,6 @@ def list_stale_items(
                         "causal_symbols": sorted(mod_syms),
                         "matched_files": c_files,
                     })
-                    try:
-                        for s in direct_hits:
-                            conn.execute(
-                                "INSERT OR REPLACE INTO commit_impacted_symbols (sha, project_id, symbol_name, file_path, change_type) "
-                                "VALUES (?, ?, ?, ?, 'direct')",
-                                (c["sha"], project_id, s, c_files[0]),
-                            )
-                        for s in transitive_hits:
-                            conn.execute(
-                                "INSERT OR REPLACE INTO commit_impacted_symbols (sha, project_id, symbol_name, file_path, change_type) "
-                                "VALUES (?, ?, ?, ?, 'transitive')",
-                                (c["sha"], project_id, s, c_files[0]),
-                            )
-                        conn.commit()
-                    except Exception:
-                        pass
 
             if cg_changing:
                 staleness_info = {
@@ -947,6 +943,6 @@ def generate_item_explanation_prompt(
             if syms:
                 prompt_data["anchored_symbols"] = syms
     except Exception as exc:
-        log.debug("CodeGraph prompt enrichment skipped: %s", exc)
+        log.warning("CodeGraph prompt enrichment skipped: %s", exc)
     
     return prompt_data

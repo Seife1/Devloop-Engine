@@ -16,6 +16,19 @@ from typing import Any, Generator, Optional
 
 log = logging.getLogger(__name__)
 
+# CodeGraph's real index schema: `nodes(id, kind, name, file_path, start_line, end_line,
+# signature, ...)` and `edges(source, target, kind, ...)`. Columns are aliased below so the
+# dicts returned by this service keep the stable keys: type, file, line, end_line, signature.
+_NODE_COLS = (
+    "n.id AS id, n.name AS name, n.kind AS type, n.file_path AS file, "
+    "n.start_line AS line, n.end_line AS end_line, n.signature AS signature"
+)
+# Structural rows that are not meaningful "symbols" for learning or impact analysis.
+_NON_SYMBOL_KINDS = "('file', 'import', 'export', 'parameter')"
+_SYMBOL_FILTER = f"n.kind NOT IN {_NON_SYMBOL_KINDS}"
+_IMPACT_EDGES = "('calls', 'references', 'imports')"
+_CENTRALITY_EDGES = "('calls', 'references')"
+
 
 class CodeGraphService:
     """Read-only adapter for querying a local CodeGraph Tree-sitter index."""
@@ -28,12 +41,13 @@ class CodeGraphService:
 
     @property
     def is_available(self) -> bool:
-        """True when the CodeGraph DB exists and contains the symbols table."""
+        """True when the CodeGraph DB exists and has the nodes and edges tables."""
         if not self.db_path.exists():
             return False
         try:
             with self._connect() as conn:
-                conn.execute("SELECT 1 FROM symbols LIMIT 1")
+                conn.execute("SELECT 1 FROM nodes LIMIT 1")
+                conn.execute("SELECT 1 FROM edges LIMIT 1")
             return True
         except (sqlite3.Error, OSError):
             return False
@@ -60,7 +74,7 @@ class CodeGraphService:
         try:
             with self._connect() as conn:
                 rows = conn.execute(
-                    "SELECT * FROM symbols WHERE name LIKE ? LIMIT ?",
+                    f"SELECT {_NODE_COLS} FROM nodes n WHERE n.name LIKE ? AND {_SYMBOL_FILTER} LIMIT ?",
                     (f"%{query}%", limit),
                 ).fetchall()
                 return [dict(r) for r in rows]
@@ -76,12 +90,12 @@ class CodeGraphService:
             with self._connect() as conn:
                 if file_path:
                     row = conn.execute(
-                        "SELECT * FROM symbols WHERE name = ? AND file = ? LIMIT 1",
+                        f"SELECT {_NODE_COLS} FROM nodes n WHERE n.name = ? AND n.file_path = ? AND {_SYMBOL_FILTER} LIMIT 1",
                         (name, file_path),
                     ).fetchone()
                 else:
                     row = conn.execute(
-                        "SELECT * FROM symbols WHERE name = ? LIMIT 1", (name,)
+                        f"SELECT {_NODE_COLS} FROM nodes n WHERE n.name = ? AND {_SYMBOL_FILTER} LIMIT 1", (name,)
                     ).fetchone()
                 return dict(row) if row else None
         except (sqlite3.Error, OSError) as exc:
@@ -95,7 +109,7 @@ class CodeGraphService:
         try:
             with self._connect() as conn:
                 rows = conn.execute(
-                    "SELECT * FROM symbols WHERE file = ? ORDER BY line ASC", (file_path,)
+                    f"SELECT {_NODE_COLS} FROM nodes n WHERE n.file_path = ? AND {_SYMBOL_FILTER} ORDER BY n.start_line ASC", (file_path,)
                 ).fetchall()
                 return [dict(r) for r in rows]
         except (sqlite3.Error, OSError) as exc:
@@ -110,11 +124,10 @@ class CodeGraphService:
             return []
         try:
             with self._connect() as conn:
-                # Try edges table first (CodeGraph standard schema)
                 rows = conn.execute(
-                    "SELECT s.* FROM edges e JOIN symbols s ON e.source = s.id "
-                    "WHERE e.target IN (SELECT id FROM symbols WHERE name = ?) "
-                    "AND e.type IN ('call', 'reference', 'import')",
+                    f"SELECT DISTINCT {_NODE_COLS} FROM edges e JOIN nodes n ON e.source = n.id "
+                    f"WHERE e.target IN (SELECT id FROM nodes WHERE name = ?) "
+                    f"AND e.kind IN {_IMPACT_EDGES} AND {_SYMBOL_FILTER}",
                     (symbol_name,),
                 ).fetchall()
                 return [dict(r) for r in rows]
@@ -129,9 +142,9 @@ class CodeGraphService:
         try:
             with self._connect() as conn:
                 rows = conn.execute(
-                    "SELECT s.* FROM edges e JOIN symbols s ON e.target = s.id "
-                    "WHERE e.source IN (SELECT id FROM symbols WHERE name = ?) "
-                    "AND e.type IN ('call', 'reference', 'import')",
+                    f"SELECT DISTINCT {_NODE_COLS} FROM edges e JOIN nodes n ON e.target = n.id "
+                    f"WHERE e.source IN (SELECT id FROM nodes WHERE name = ?) "
+                    f"AND e.kind IN {_IMPACT_EDGES} AND {_SYMBOL_FILTER}",
                     (symbol_name,),
                 ).fetchall()
                 return [dict(r) for r in rows]
@@ -156,7 +169,7 @@ class CodeGraphService:
                 # Resolve seed symbol IDs
                 placeholders = ",".join("?" for _ in modified_symbols)
                 seed_rows = conn.execute(
-                    f"SELECT id, name FROM symbols WHERE name IN ({placeholders})",
+                    f"SELECT n.id, n.name FROM nodes n WHERE n.name IN ({placeholders}) AND {_SYMBOL_FILTER}",
                     modified_symbols,
                 ).fetchall()
                 seed_ids = {r["id"] for r in seed_rows}
@@ -175,10 +188,10 @@ class CodeGraphService:
                     batch_ids = list(frontier)
                     ph = ",".join("?" for _ in batch_ids)
                     rows = conn.execute(
-                        f"SELECT e.source, s.name FROM edges e "
-                        f"JOIN symbols s ON e.source = s.id "
+                        f"SELECT e.source, n.name FROM edges e "
+                        f"JOIN nodes n ON e.source = n.id "
                         f"WHERE e.target IN ({ph}) "
-                        f"AND e.type IN ('call', 'reference', 'import')",
+                        f"AND e.kind IN {_IMPACT_EDGES} AND {_SYMBOL_FILTER}",
                         batch_ids,
                     ).fetchall()
                     for r in rows:
@@ -208,10 +221,10 @@ class CodeGraphService:
         try:
             with self._connect() as conn:
                 src = conn.execute(
-                    "SELECT id FROM symbols WHERE name = ? LIMIT 1", (from_symbol,)
+                    f"SELECT n.id FROM nodes n WHERE n.name = ? AND {_SYMBOL_FILTER} LIMIT 1", (from_symbol,)
                 ).fetchone()
                 dst = conn.execute(
-                    "SELECT id FROM symbols WHERE name = ? LIMIT 1", (to_symbol,)
+                    f"SELECT n.id FROM nodes n WHERE n.name = ? AND {_SYMBOL_FILTER} LIMIT 1", (to_symbol,)
                 ).fetchone()
                 if not src or not dst:
                     return []
@@ -233,7 +246,7 @@ class CodeGraphService:
                     rows = conn.execute(
                         f"SELECT e.source, e.target FROM edges e "
                         f"WHERE e.source IN ({ph}) "
-                        f"AND e.type IN ('call', 'reference', 'import')",
+                        f"AND e.kind IN {_IMPACT_EDGES}",
                         batch_ids,
                     ).fetchall()
                     for r in rows:
@@ -262,7 +275,7 @@ class CodeGraphService:
                 # Resolve IDs to names
                 ph = ",".join("?" for _ in path_ids)
                 name_rows = conn.execute(
-                    f"SELECT id, name FROM symbols WHERE id IN ({ph})", path_ids
+                    f"SELECT id, name FROM nodes WHERE id IN ({ph})", path_ids
                 ).fetchall()
                 id_to_name = {r["id"]: r["name"] for r in name_rows}
                 return [id_to_name.get(pid, pid) for pid in path_ids]
@@ -286,15 +299,15 @@ class CodeGraphService:
             with self._connect() as conn:
                 # Count incoming edges per symbol
                 rows = conn.execute(
-                    "SELECT s.id, s.name, s.type, s.file, s.line, "
-                    "COALESCE(ic.in_count, 0) AS in_degree "
-                    "FROM symbols s "
-                    "LEFT JOIN ("
-                    "  SELECT target, COUNT(*) AS in_count "
-                    "  FROM edges WHERE type IN ('call', 'reference') "
-                    "  GROUP BY target"
-                    ") ic ON s.id = ic.target "
-                    "ORDER BY in_degree ASC"
+                    f"SELECT {_NODE_COLS}, COALESCE(ic.in_count, 0) AS in_degree "
+                    f"FROM nodes n "
+                    f"LEFT JOIN ("
+                    f"  SELECT target, COUNT(*) AS in_count "
+                    f"  FROM edges WHERE kind IN {_CENTRALITY_EDGES} "
+                    f"  GROUP BY target"
+                    f") ic ON n.id = ic.target "
+                    f"WHERE {_SYMBOL_FILTER} "
+                    f"ORDER BY in_degree ASC"
                 ).fetchall()
 
                 bands: dict[str, list[dict[str, Any]]] = {
@@ -326,7 +339,7 @@ class CodeGraphService:
             with self._connect() as conn:
                 ph = ",".join("?" for _ in file_paths)
                 rows = conn.execute(
-                    f"SELECT DISTINCT name FROM symbols WHERE file IN ({ph})",
+                    f"SELECT DISTINCT n.name FROM nodes n WHERE n.file_path IN ({ph}) AND {_SYMBOL_FILTER}",
                     file_paths,
                 ).fetchall()
                 return [r["name"] for r in rows]
@@ -340,10 +353,10 @@ class CodeGraphService:
             return {"available": False}
         try:
             with self._connect() as conn:
-                sym_count = conn.execute("SELECT COUNT(*) FROM symbols").fetchone()[0]
+                sym_count = conn.execute(f"SELECT COUNT(*) FROM nodes n WHERE {_SYMBOL_FILTER}").fetchone()[0]
                 edge_count = conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0]
                 file_count = conn.execute(
-                    "SELECT COUNT(DISTINCT file) FROM symbols"
+                    f"SELECT COUNT(DISTINCT n.file_path) FROM nodes n WHERE {_SYMBOL_FILTER}"
                 ).fetchone()[0]
                 return {
                     "available": True,

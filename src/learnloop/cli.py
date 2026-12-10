@@ -652,6 +652,9 @@ def cmd_init(
             sys.stdout.write(f"                 • Rules: {caps['rules']}\n")
             sys.stdout.write(f"                 • Hook:  {caps['hook']}\n")
 
+        for note in (integ_res.get("notices", []) if isinstance(integ_res, dict) else []):
+            sys.stdout.write(f"      {c_yellow}[!] Notice:{c_reset} {note}\n")
+
         if "vscode" in detected_ides or ide == "vscode":
             sys.stdout.write(f"      {c_yellow}[!] Notice:{c_reset} VS Code Copilot has no session-start hook; check briefing via terminal ('learnloop briefing') or dashboard.\n")
     else:
@@ -1054,7 +1057,19 @@ def cmd_doctor(repo: Path | None = None, ide: str | None = None) -> int:
                 sys.stdout.write(f"      Config File: {cfg_path}\n")
             if is_valid:
                 sys.stdout.write(f"      Validation:  Root key, stdio schema, command path, and zero-URL invariant verified\n")
-                sys.stdout.write(f"      {c_green}[OK]{c_reset} {target_ide.upper()} MCP configuration verified\n\n")
+                sys.stdout.write(f"      {c_green}[OK]{c_reset} {target_ide.upper()} MCP configuration verified\n")
+                rules_file = integrator.rules_installed(target_ide)
+                if rules_file:
+                    sys.stdout.write(f"      {c_green}[OK]{c_reset} Agent rules installed: {rules_file}\n\n")
+                elif integrator.rules_locations(target_ide):
+                    sys.stdout.write(
+                        f"      {c_yellow}[!] Agent rules NOT installed for {target_ide.upper()}:{c_reset} the AI can call the tools "
+                        f"but is never told when to use them.\n"
+                        f"      Fix: learnloop init --ide {target_ide}"
+                        f"{' --in-repo' if target_ide in ('agents',) else ''}\n\n"
+                    )
+                else:
+                    sys.stdout.write("\n")
             else:
                 if ide:  # Explicitly requested via --ide
                     sys.stdout.write(f"      {c_yellow}[!] ERROR: {detail}{c_reset}\n\n")

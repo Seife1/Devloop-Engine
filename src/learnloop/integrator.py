@@ -33,6 +33,7 @@ class LearnLoopIntegrator:
         self.in_repo = in_repo
         self.quiet = False
         self.integrated_paths: list[Path] = []
+        self.notices: list[str] = []
         self.learnloop_dir = get_workspace_storage_dir(self.project_root)
         self.integrations_dir = Path(__file__).parent / "integrations"
         
@@ -41,6 +42,13 @@ class LearnLoopIntegrator:
     def _log(self, msg: str) -> None:
         if not getattr(self, "quiet", False):
             print(msg)
+
+    def _notice(self, msg: str) -> None:
+        """Record a user-facing notice. Unlike _log, it is returned from run() even when quiet,
+        so `learnloop init` can show it (e.g. an editor that could not receive rules)."""
+        if msg not in self.notices:
+            self.notices.append(msg)
+        self._log(f"  ℹ️  {msg}")
 
     def _refresh_ide_configs(self) -> None:
         """Refresh IDE configuration paths according to Ghost Mode vs In-Repo Mode."""
@@ -222,6 +230,12 @@ class LearnLoopIntegrator:
         xdg = os.environ.get("XDG_CONFIG_HOME")
         base = Path(xdg) if xdg else Path.home() / ".config"
         return base / "zed" / "settings.json"
+
+    @classmethod
+    def _get_zed_global_rules_path(cls) -> Path:
+        """Zed Agent loads ~/.config/zed/AGENTS.md (Windows: %APPDATA%\\Zed\\AGENTS.md) as personal
+        instructions. Verified against https://zed.dev/docs/ai/instructions"""
+        return cls._get_zed_global_config_path().parent / "AGENTS.md"
 
     @staticmethod
     def _get_claude_desktop_config_path() -> Optional[Path]:
@@ -593,7 +607,7 @@ You are paired with a learner who builds with AI and must be able to defend thei
         },
         "vscode": {
             "mcp": "schema-verified only",
-            "rules": "unsupported",
+            "rules": "docs-verified (user-level Copilot instructions file)",
             "hook": "unsupported",
         },
         "claude": {
@@ -638,6 +652,32 @@ You are paired with a learner who builds with AI and must be able to defend thei
         "cline": "schema-verified only",
         "roo": "schema-verified only",
     }
+
+    def rules_locations(self, ide: str) -> List[Path]:
+        """Files where LearnLoop's companion rules may live for an editor (global, then in-repo).
+
+        Used by `learnloop doctor` to tell whether an agent in that editor will actually be told how
+        to use the tools. Returns [] for editors with no known rules location."""
+        root = self.project_root
+        table: Dict[str, List[Path]] = {
+            "vscode": [self._get_vscode_copilot_instructions_path(), root / ".github" / "copilot-instructions.md"],
+            "cursor": [self._get_cursor_global_rules_path(), root / ".cursor" / "rules" / "learnloop.mdc", root / ".cursorrules"],
+            "claude": [self._get_claude_global_rules_path(), root / "CLAUDE.md"],
+            "windsurf": [self._get_windsurf_global_rules_path(), root / ".windsurfrules"],
+            "zed": [self._get_zed_global_rules_path(), root / "AGENTS.md"],
+            "agents": [root / "AGENTS.md", root / "GEMINI.md"],
+        }
+        return table.get(ide.lower(), [])
+
+    def rules_installed(self, ide: str) -> Optional[Path]:
+        """Return the first rules file containing LearnLoop's rules for this editor, else None."""
+        for path in self.rules_locations(ide):
+            try:
+                if path.exists() and "LearnLoop" in path.read_text(encoding="utf-8"):
+                    return path
+            except OSError:
+                continue
+        return None
 
     def generate_rules_content(self, ide: str = "generic") -> str:
         """Generate canonical LearnLoop rule content."""
@@ -732,9 +772,27 @@ You are paired with a learner who builds with AI and must be able to defend thei
                 except Exception:
                     pass
 
-        # Honest Ghost Mode notice: VS Code Copilot has no user-level instruction file
-        self._log("  ℹ️  Notice: VS Code Copilot has no user-level instruction file. MCP server was installed in user mcp.json.")
-        self._log("     To install companion rules for Copilot chat, re-run with: learnloop init --ide vscode --in-repo")
+        # User-level Copilot instructions. ~/.copilot/instructions is one of VS Code's default
+        # chat.instructionsFilesLocations, so no settings.json change is needed (and merging that
+        # object setting could drop the user's defaults). The file is owned by LearnLoop, so it is
+        # rewritten whenever it differs, which keeps the rules current across upgrades.
+        copilot_path = self._get_vscode_copilot_instructions_path()
+        try:
+            content = self.generate_copilot_instructions_content()
+            copilot_path.parent.mkdir(parents=True, exist_ok=True)
+            if not copilot_path.exists() or copilot_path.read_text(encoding="utf-8") != content:
+                copilot_path.write_text(content, encoding="utf-8")
+            self.integrated_paths.append(copilot_path)
+            self._log(f"  ✅ Integrated Copilot instructions (Ghost Mode): {copilot_path}")
+            self._notice(
+                "VS Code: rules apply to Copilot chat requests that include a file. "
+                "Restart VS Code, then enable the learnloop tools in the Chat tools picker."
+            )
+        except OSError as exc:
+            self._notice(
+                f"VS Code: could not write Copilot instructions ({exc}). "
+                "Run `learnloop init --ide vscode --in-repo` to put the rules in .github/ instead."
+            )
         return success
 
     def _integrate_agents_rules(self, force: bool) -> bool:
@@ -763,9 +821,10 @@ You are paired with a learner who builds with AI and must be able to defend thei
                 self._log(f"  ⚠️ Could not write Antigravity MCP config to {ag_mcp}: {exc}")
 
             # Notice: Antigravity loads rules only from project files or plugins
-            self._log("  ℹ️  Notice: Antigravity loads rules only from project files (GEMINI.md, AGENTS.md, .agents/rules) or installed plugins.")
-            self._log("     Global rules in ~/.gemini/antigravity/rules are not loaded by Antigravity.")
-            self._log("     To install companion rules for Antigravity, re-run with: learnloop init --ide agents --in-repo")
+            self._notice(
+                "Antigravity only loads rules from project files (GEMINI.md, AGENTS.md) or plugins, so no "
+                "global rules were installed. Run `learnloop init --ide agents --in-repo` to add them to this project."
+            )
         else:
             self._log("  ℹ️  Skipped Antigravity ghost config: ~/.gemini does not exist")
 
@@ -1048,6 +1107,10 @@ alwaysApply: true
             if success:
                 self.integrated_paths.append(zed_path)
                 self._log(f"  ✅ Integrated in-repo Zed MCP: {zed_path}")
+            # Zed Agent reads a project-root AGENTS.md as project instructions
+            agents_md = self.project_root / "AGENTS.md"
+            self._write_rule_file(agents_md, self.generate_rules_content("zed"), force)
+            self.integrated_paths.append(agents_md)
             return success
 
         zed_path = self._get_zed_global_config_path()
@@ -1055,6 +1118,17 @@ alwaysApply: true
         if success:
             self.integrated_paths.append(zed_path)
             self._log(f"  ✅ Integrated global Zed MCP (Ghost Mode): {zed_path}")
+        # Zed Agent loads this file as personal (global) instructions
+        zed_rules = self._get_zed_global_rules_path()
+        try:
+            self._write_rule_file(zed_rules, self.generate_rules_content("zed"), force)
+            self.integrated_paths.append(zed_rules)
+            self._log(f"  ✅ Integrated global Zed rules (Ghost Mode): {zed_rules}")
+        except OSError as exc:
+            self._notice(
+                f"Zed: could not write personal instructions ({exc}). "
+                "Run `learnloop init --ide zed --in-repo` to add AGENTS.md to this project instead."
+            )
         return success
 
     def _write_rule_file(self, path: Path, content: str, force: bool) -> bool:
@@ -1423,9 +1497,16 @@ alwaysApply: true
                 p_zed = self.project_root / ".zed" / "settings.json"
                 if self._uninstall_from_json(p_zed):
                     cleaned_paths.append(p_zed)
+            if self.in_repo:
+                p_zed_rules = self.project_root / "AGENTS.md"
+                if self._strip_rule_file(p_zed_rules):
+                    cleaned_paths.append(p_zed_rules)
             p_global = self._get_zed_global_config_path()
             if self._uninstall_from_json(p_global):
                 cleaned_paths.append(p_global)
+            p_zed_global_rules = self._get_zed_global_rules_path()
+            if self._strip_rule_file(p_zed_global_rules):
+                cleaned_paths.append(p_zed_global_rules)
 
         elif ide == "agents":
             if self.in_repo:
@@ -1524,6 +1605,7 @@ alwaysApply: true
             "success": True,
             "detected_ides": ides_to_integrate,
             "integrated_paths": list(dict.fromkeys(self.integrated_paths)),
+            "notices": list(self.notices),
         }
 
 def main():

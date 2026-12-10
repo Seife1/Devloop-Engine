@@ -333,21 +333,30 @@ def test_antigravity_ghost_mode_skips_when_gemini_missing(tmp_path: Path):
         assert not (fake_home / ".gemini").exists()
 
 
-def test_vscode_ghost_mode_does_not_install_rules_in_user_space(tmp_path: Path):
-    """VS Code in ghost mode does not write rules to user space because Copilot lacks a reliable global rules file."""
+def test_vscode_ghost_mode_installs_user_level_copilot_rules_only(tmp_path: Path):
+    """VS Code in ghost mode writes the rules to Copilot's user-level instructions folder
+    (~/.copilot/instructions is a default VS Code instructions location, see
+    https://code.visualstudio.com/docs/agents/reference/ai-settings). Nothing goes into the repo,
+    ~/.learnloop/rules, or the user's settings.json."""
     fake_home = tmp_path / "fake_home"
     fake_home.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
     fake_vsc_mcp = fake_home / ".config" / "Code" / "User" / "mcp.json"
 
     with patch("pathlib.Path.home", return_value=fake_home), \
          patch.object(LearnLoopIntegrator, "_get_vscode_user_mcp_paths", return_value=[fake_vsc_mcp]):
-        integrator = LearnLoopIntegrator(project_root=tmp_path, in_repo=False)
+        integrator = LearnLoopIntegrator(project_root=project, in_repo=False)
         integrator.integrate_ide("vscode")
 
         assert fake_vsc_mcp.is_file()
-        # No copilot-instructions or rules written to user home
-        assert not (fake_home / ".copilot").exists()
+        copilot_file = fake_home / ".copilot" / "instructions" / "learnloop.instructions.md"
+        assert copilot_file.is_file()
+        assert "LearnLoop" in copilot_file.read_text(encoding="utf-8")
         assert not (fake_home / ".learnloop" / "rules").exists()
+        assert not (fake_vsc_mcp.parent / "settings.json").exists()
+        # Zero repo pollution
+        assert list(project.iterdir()) == []
 
 
 # ---------------------------------------------------------------------------

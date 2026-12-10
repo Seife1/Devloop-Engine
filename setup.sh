@@ -161,29 +161,36 @@ fi
 # CodeGraph AST Intelligence Engine (optional companion)
 echo ""
 echo -e "\033[90m  ----------------------------------------------------------------\033[0m"
-echo -e "\033[1;36m   OPTIONAL: CodeGraph AST Code Intelligence (codegraph.dev)\033[0m"
-echo -e "\033[90m   Pre-indexes your repo for AI agents: symbols, callers, traces\033[0m"
+echo -e "\033[1;36m   OPTIONAL: CodeGraph code intelligence (github.com/colbymchenry/codegraph)\033[0m"
+echo -e "\033[90m   Pre-indexes your repo so AI agents use fewer tokens finding code\033[0m"
 echo -e "\033[90m  ----------------------------------------------------------------\033[0m"
 CG_INSTALLED=false
 if command -v codegraph >/dev/null 2>&1; then
   echo -e "\033[32m  [OK] CodeGraph CLI already installed.\033[0m"
   CG_INSTALLED=true
 else
-  printf "  Install CodeGraph for AST code intelligence? (Y/n): "
-  read -r INSTALL_CG
-  if [ "$INSTALL_CG" != "n" ] && [ "$INSTALL_CG" != "N" ]; then
+  INSTALL_CG="n"
+  # Ask only when a person can answer (works for `curl | sh` too); never block non-interactive runs.
+  if [ -r /dev/tty ]; then
+    echo -e "\033[90m   This runs the upstream installer from the CodeGraph repo's main branch.\033[0m"
+    printf "  Install CodeGraph? (y/N): "
+    read -r INSTALL_CG < /dev/tty || INSTALL_CG="n"
+  fi
+  if [ "$INSTALL_CG" = "y" ] || [ "$INSTALL_CG" = "Y" ]; then
     echo -e "\033[36m  Installing CodeGraph standalone binary...\033[0m"
-    if curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh 2>/dev/null; then
+    if curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh; then
       export PATH="$HOME/.codegraph/bin:$PATH"
       if command -v codegraph >/dev/null 2>&1; then
-        echo -e "\033[32m  [OK] CodeGraph installed successfully.\033[0m"
+        echo -e "\033[32m  [OK] CodeGraph installed. In each project, run: codegraph init\033[0m"
         CG_INSTALLED=true
+      else
+        echo -e "\033[33m  [SKIP] CodeGraph installer finished but 'codegraph' was not found on PATH.\033[0m"
       fi
     else
-      echo -e "\033[33m  [SKIP] CodeGraph installation failed (non-blocking).\033[0m"
+      echo -e "\033[33m  [SKIP] CodeGraph installation failed (see output above). LearnLoop is unaffected.\033[0m"
     fi
   else
-    echo -e "\033[90m  [SKIP] CodeGraph skipped. Install later: curl -fsSL .../install.sh | sh\033[0m"
+    echo -e "\033[90m  [SKIP] CodeGraph not installed. Install later: npm i -g @colbymchenry/codegraph\033[0m"
   fi
 fi
 

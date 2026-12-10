@@ -157,28 +157,36 @@ if ([string]::IsNullOrWhiteSpace($userPath)) {
 # CodeGraph AST Intelligence Engine (optional companion)
 Write-Host ""
 Write-Host "  ----------------------------------------------------------------" -ForegroundColor DarkCyan
-Write-Host "   OPTIONAL: CodeGraph AST Code Intelligence (codegraph.dev)" -ForegroundColor Cyan
-Write-Host "   Pre-indexes your repo for AI agents: symbols, callers, traces" -ForegroundColor DarkGray
+Write-Host "   OPTIONAL: CodeGraph code intelligence (github.com/colbymchenry/codegraph)" -ForegroundColor Cyan
+Write-Host "   Pre-indexes your repo so AI agents use fewer tokens finding code" -ForegroundColor DarkGray
 Write-Host "  ----------------------------------------------------------------" -ForegroundColor DarkCyan
 $cgInstalled = $false
 if (Get-Command codegraph -ErrorAction SilentlyContinue) {
     Write-Host "  [OK] CodeGraph CLI already installed." -ForegroundColor Green
     $cgInstalled = $true
 } else {
-    $installCg = Read-Host "  Install CodeGraph for AST code intelligence? (Y/n)"
-    if ($installCg -ne 'n' -and $installCg -ne 'N') {
+    $installCg = 'n'
+    # Ask only when a person can answer; never block non-interactive runs.
+    if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+        Write-Host "   This runs the upstream installer from the CodeGraph repo's main branch." -ForegroundColor DarkGray
+        $installCg = Read-Host "  Install CodeGraph? (y/N)"
+    }
+    if ($installCg -eq 'y' -or $installCg -eq 'Y') {
         Write-Host "  Installing CodeGraph standalone binary..." -ForegroundColor Cyan
         try {
             irm https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.ps1 | iex
-            if (Get-Command codegraph -ErrorAction SilentlyContinue) {
-                Write-Host "  [OK] CodeGraph installed successfully." -ForegroundColor Green
+            $cgBin = Join-Path $HOME ".codegraph\bin"
+            if ((Get-Command codegraph -ErrorAction SilentlyContinue) -or (Test-Path (Join-Path $cgBin "codegraph.exe"))) {
+                Write-Host "  [OK] CodeGraph installed. In each project, run: codegraph init" -ForegroundColor Green
                 $cgInstalled = $true
+            } else {
+                Write-Host "  [SKIP] CodeGraph installer finished but 'codegraph' was not found." -ForegroundColor Yellow
             }
         } catch {
-            Write-Host "  [SKIP] CodeGraph installation failed (non-blocking)." -ForegroundColor Yellow
+            Write-Host "  [SKIP] CodeGraph installation failed: $($_.Exception.Message). LearnLoop is unaffected." -ForegroundColor Yellow
         }
     } else {
-        Write-Host "  [SKIP] CodeGraph skipped. Install later: irm https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.ps1 | iex" -ForegroundColor DarkGray
+        Write-Host "  [SKIP] CodeGraph not installed. Install later: npm i -g @colbymchenry/codegraph" -ForegroundColor DarkGray
     }
 }
 

@@ -110,6 +110,21 @@ When operating across different hosts, plugins, or repository configurations, re
 """
 
 
+# Sent to the host in the MCP `initialize` result (`instructions`). Many hosts add it to the model's
+# context automatically, so it reaches agents even when no rules file could be installed for their
+# editor. Keep it short: it is paid for in tokens on every session. The full text lives in
+# CANONICAL_GUIDANCE_MARKDOWN (resource `learnloop://instructions/current`).
+SERVER_INSTRUCTIONS = f"""LearnLoop pairs you with a learner who must be able to defend their codebase.
+- Before meaningful work: track_intent(action="start_session", summary="...", files=[...]).
+- When choosing between real technical alternatives: track_intent(action="log_decision", choice="...", alternatives=[...], tradeoffs="...").
+- After creating a component or fixing a subtle bug: manage_knowledge(action="register", key="...", title="...", kind="...", band="...", files=[...], summary="...").
+- Tours, reviews and interviews: use the LearnLoop prompts or explore_project / manage_reviews; never invent a parallel protocol.
+- Never grade an explain-back without a stored learner answer (prompt, then answer, then explain). One concept per question.
+- Claims from outside this repo (e.g. third-party SLAs) never drive scores.
+- If a codegraph_explore tool is available, call it before grep or reading files to find or understand code; fall back to normal tools if it reports the project is not indexed.
+Full guide: resource {GUIDANCE_RESOURCE_URI} or explore_project(action="guidance")."""
+
+
 def get_canonical_guidance_markdown() -> str:
     """Return the complete canonical agent guidance in Markdown format."""
     return CANONICAL_GUIDANCE_MARKDOWN.strip()

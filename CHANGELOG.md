@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - In-degree centrality classification for dynamic 3-band cognitive hierarchy (`get_cognitive_bands`).
 - **Database Schema Migration 017 (`017_codegraph_symbols.sql`)**:
   - Added `item_symbols` table anchoring knowledge items to AST symbol definitions with cascading deletes.
-  - Added `commit_impacted_symbols` table tracking transitive symbol-level commit blast radius.
+  - Added `commit_impacted_symbols` table (reserved for future use; staleness checks no longer write to it).
   - Added `codegraph_sync` table recording per-project AST index timestamps, symbol counts, and edge statistics.
 - **Dual MCP Server Co-Registration (`src/learnloop/integrator.py`)**:
   - Automatically discovers local CodeGraph binaries (`codegraph` on PATH or `~/.codegraph/bin/`). No `npx` fallback: only an installed binary is registered.
@@ -35,6 +35,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Topological Codebase Tours & Trace Challenges (`src/learnloop/services/tour_service.py`)**:
   - Dynamic Cognitive Band grouping based on in-degree centrality (Band 1 = entrypoints, Band 2 = orchestrators, Band 3 = core utilities).
   - Enriched explanation prompts with verifiable execution traces and call relationships.
+
+### Fixed
+- **CodeGraph bridge now matches the real index schema** (`nodes`/`edges` with `kind`, `file_path`, `start_line`; edge kinds `calls`/`references`/`imports`). Structural rows (`file`, `import`, `export`, `parameter`) and `contains` edges are excluded. Previously it assumed `symbols`/`edges.type` and would have silently returned nothing on a real index.
+- `list_stale_items` is read-only again (no database writes or commits) and computes each commit's blast radius once per call instead of once per item.
+- CodeGraph failures in tours, symbol anchoring and sync now log a warning instead of failing silently.
+- `explore_project(action="refresh_index")` tells the user to run `codegraph init` when CodeGraph is installed but the project is not indexed.
+- `setup.sh` / `setup.ps1`: CodeGraph install is opt-in (default No), asks only when a person can answer (including `curl | sh`), shows installer errors, and no longer claims an unverified domain.
+- **Rules now reach VS Code and Zed.** The VS Code Copilot instruction file advertised in 0.11.1 was no longer being written (removed in 3cd9aa1), so VS Code agents had the tools but no rules. `learnloop init` writes `~/.copilot/instructions/learnloop.instructions.md` again (a VS Code default instruction location; `settings.json` is not touched) and rewrites it on re-integration so rules stay current. Zed gets its personal instructions file (`~/.config/zed/AGENTS.md`, Windows `%APPDATA%\Zed\AGENTS.md`) and a project `AGENTS.md` with `--in-repo`. Uninstall removes both.
+- **MCP server `instructions`.** The LearnLoop server now sends a short rule summary (including "prefer `codegraph_explore` over grep/Read when available") in the MCP `initialize` result, so hosts that load it give agents the rules even where no rules file can be installed.
+- **No more silent "no rules" installs.** `learnloop init` prints the notices the integrator used to hide (e.g. Antigravity loads rules only from project files), and `learnloop doctor` warns `Agent rules NOT installed` with the fix command instead of reporting OK.
+- **Migration race**: concurrent processes could both pass the version check and re-run an `ALTER TABLE` (`duplicate column name`). Migrations are now serialized with a cross-process lock file, and the first WAL switch on a new database retries on "database is locked".
 
 ---
 

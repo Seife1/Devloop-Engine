@@ -517,8 +517,17 @@ def register(mcp: FastMCP, db: Db, settings: Settings) -> None:
                             )
                             conn.commit()
                             cg_stats = stats
+                        else:
+                            from learnloop.integrator import LearnLoopIntegrator
+                            if LearnLoopIntegrator._resolve_codegraph_command():
+                                cg_stats = {
+                                    "available": False,
+                                    "hint": "CodeGraph is installed but this project is not indexed. "
+                                            "Run `codegraph init` in the repo root so the AI can look up code "
+                                            "without grepping or reading whole files.",
+                                }
                 except Exception as exc:
-                    log.debug("CodeGraph sync check skipped: %s", exc)
+                    log.warning("CodeGraph sync check skipped: %s", exc)
 
                 res_payload: dict[str, Any] = {
                     "project_id": pid,
