@@ -310,10 +310,10 @@ Navigate to your project directory in terminal and run a single command:
   curl -sSL http://<HOST-IP>:8000/setup.sh | bash
   ```
 
-This single command automatically:
-1. Ingests the official 8-rule `AGENTS.md` and `.windsurfrules` into your workspace.
-2. Injects the `learnloop` server configuration with `mcp-remote` into Windsurf (`mcp_config.json`), VS Code (`.vscode/settings.json`), and Cursor.
-3. Connects your remote IDE over the local network with zero manual JSON editing.
+This single command (Ghost Mode, nothing is written into your repository files):
+1. Appends a commit reporter to `.git/hooks/post-commit` (an existing hook is kept, never replaced).
+2. Registers the `learnloop` server URL in the **user-level** MCP config of each installed tool (Windsurf, Devin, Cursor, VS Code); existing entries are left alone.
+3. Agent rules are not delivered by this remote script; run `learnloop init` on a machine with the full install for that.
 
 ### 4. **Platform Cloud Deployments**:
 - **Fly.io**, **Railway.app**, **Render.com**

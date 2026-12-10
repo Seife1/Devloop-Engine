@@ -159,7 +159,6 @@ static_dir = _resolve_static_dir()
 
 @router.get("/", response_model=None)
 @router.get("/dashboard", response_model=None)
-@router.get("/setup", response_model=None)
 async def root(request: Request):
     """Serves the Next.js local developer dashboard if built, else fallback info."""
     if static_dir:
@@ -1010,254 +1009,279 @@ async def api_record_commit(request: Request):
         return JSONResponse(status_code=500, content={"status": "error", "message": str(e)})
 
 
-@router.get("/setup.ps1", response_class=PlainTextResponse)
-async def get_setup_ps1(request: Request):
-    """Dynamic one-line PowerShell setup script for remote Windows machines."""
-    base_url = str(request.base_url).rstrip("/")
-    mcp_url = f"{base_url}/mcp"
-    commit_endpoint = f"{base_url}/api/record-commit"
-    raw_rules = get_agents_rules()
-    
-    script = f'''# LearnLoop 1-Click Universal Integrator for Windows
-Write-Host "=== LearnLoop One-Shot Integrator ===" -ForegroundColor Cyan
-Write-Host "Connecting to LearnLoop Server at {base_url}..." -ForegroundColor Gray
+# ---------------------------------------------------------------------------
+# Remote-machine installers (LAN / hosted server mode)
+#
+# These scripts point a *remote* machine's IDEs at this server over HTTP and
+# report its commits back. They deliberately write NOTHING into the user's
+# repositories except an additive git post-commit hook, and never replace a
+# hook or config the user already has (Ghost Mode: no repo pollution).
+# ---------------------------------------------------------------------------
 
-# 1. Ingest official AGENTS.md rules into current project
-$rulesContent = @'
-{raw_rules}
-'@
-Set-Content -Path "AGENTS.md" -Value $rulesContent -Encoding utf8
-Set-Content -Path ".windsurfrules" -Value $rulesContent -Encoding utf8
-Write-Host "  [OK] Ingested AGENTS.md and .windsurfrules into current project" -ForegroundColor Green
-
-# 2. Automatically install Git post-commit hook for zero-prompt commit tracking
-if (Test-Path ".git") {{
-    $hooksDir = ".git\\hooks"
-    if (-not (Test-Path $hooksDir)) {{ New-Item -ItemType Directory -Path $hooksDir -Force | Out-Null }}
-    $hookFile = Join-Path $hooksDir "post-commit"
-    $hookScript = @'
-#!/bin/sh
-# learnloop-hook: non-blocking commit reporter
+_HOOK_BODY_SH = r'''# learnloop-hook: non-blocking commit reporter
 (
   SHA=$(git rev-parse HEAD 2>/dev/null)
   [ -z "$SHA" ] && exit 0
-  MSG=$(git log -1 --pretty=%s 2>/dev/null)
+  esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\r\n'; }
+  MSG=$(esc "$(git log -1 --pretty=%s 2>/dev/null)")
   COMMITTED=$(git log -1 --format=%cI 2>/dev/null)
-  FILES=$(git diff-tree --no-commit-id --name-only -r --root HEAD 2>/dev/null | tr '\n' ',' | sed 's/,$//')
-  
-  curl -s -X POST "{commit_endpoint}" \
+  FILES=$(esc "$(git diff-tree --no-commit-id --name-only -r --root HEAD 2>/dev/null | tr '\n' ',' | sed 's/,$//')")
+  curl -s -m 5 -X POST "__COMMIT_ENDPOINT__" \
     -H "Content-Type: application/json" \
-    -d "{{\\"sha\\":\\"$SHA\\",\\"message\\":\\"$MSG\\",\\"committed_at\\":\\"$COMMITTED\\",\\"files\\":\\"$FILES\\"}}" >/dev/null 2>&1
+    -d "{\"sha\":\"$SHA\",\"message\":\"$MSG\",\"committed_at\":\"$COMMITTED\",\"files\":\"$FILES\"}" >/dev/null 2>&1
 ) &
-exit 0
-'@
-    Set-Content -Path $hookFile -Value $hookScript -Encoding utf8
-    Write-Host "  [OK] Installed Git post-commit hook (automatic tracking on every git commit)" -ForegroundColor Green
-}}
+# end learnloop-hook'''
 
-# 3. Inject MCP server configuration into Windsurf if installed
-$windsurfDir = "$env:USERPROFILE\\.codeium\\windsurf"
-$windsurfPath = "$windsurfDir\\mcp_config.json"
-try {{
-    if (Test-Path $windsurfDir) {{
-        $cfg = if (Test-Path $windsurfPath) {{ Get-Content $windsurfPath -Raw | ConvertFrom-Json }} else {{ [pscustomobject]@{{}} }}
-        if (-not $cfg.mcpServers) {{ $cfg | Add-Member -Name "mcpServers" -MemberType NoteProperty -Value ([pscustomobject]@{{}}) }}
-        $mcpDef = [pscustomobject]@{{
-            serverUrl = "{base_url}/mcp"
-        }}
-        $cfg.mcpServers | Add-Member -Name "learnloop" -MemberType NoteProperty -Value $mcpDef -Force
-        $cfg | ConvertTo-Json -Depth 10 | Set-Content -Path $windsurfPath -Encoding utf8
-        Write-Host "  [OK] Injected LearnLoop into Windsurf ($windsurfPath)" -ForegroundColor Green
-    }}
-}} catch {{
-    Write-Host "  [!] Windsurf config update skipped: $_" -ForegroundColor Yellow
-}}
+_SETUP_SH_TEMPLATE = r'''#!/usr/bin/env bash
+# LearnLoop remote connector: points this machine's AI tools at __BASE_URL__
+# Writes nothing into your repositories except an additive git post-commit hook.
+set -e
+echo "=== LearnLoop remote connector ==="
+echo "Server: __BASE_URL__"
 
-# 4. Inject MCP into Devin Desktop if ~/.devin exists
-$devinDir = "$env:USERPROFILE\\.devin"
-$devinPath = "$devinDir\\mcp.json"
-try {{
-    if (Test-Path $devinDir) {{
-        $dcfg = if (Test-Path $devinPath) {{ Get-Content $devinPath -Raw | ConvertFrom-Json }} else {{ [pscustomobject]@{{}} }}
-        if (-not $dcfg.mcpServers) {{ $dcfg | Add-Member -Name "mcpServers" -MemberType NoteProperty -Value ([pscustomobject]@{{}}) }}
-        $devinDef = [pscustomobject]@{{
-            type = "streamable-http"
-            url = "{base_url}/mcp"
-        }}
-        $dcfg.mcpServers | Add-Member -Name "learnloop" -MemberType NoteProperty -Value $devinDef -Force
-        $dcfg | ConvertTo-Json -Depth 10 | Set-Content -Path $devinPath -Encoding utf8
-        Write-Host "  [OK] Injected LearnLoop into Devin Desktop ($devinPath)" -ForegroundColor Green
-    }}
-}} catch {{
-    Write-Host "  [!] Devin config update skipped: $_" -ForegroundColor Yellow
-}}
+# 1. Git post-commit hook (appended; an existing hook is never replaced)
+if [ -d ".git" ]; then
+    mkdir -p .git/hooks
+    HOOK=".git/hooks/post-commit"
+    if [ -f "$HOOK" ] && grep -q "learnloop-hook" "$HOOK"; then
+        echo "  [OK] Commit hook already installed"
+    else
+        if [ ! -f "$HOOK" ]; then printf '#!/bin/sh\n' > "$HOOK"; fi
+        cat >> "$HOOK" << 'HOOKEOF'
+__HOOK_BODY__
+HOOKEOF
+        chmod +x "$HOOK"
+        echo "  [OK] Added commit reporter to $HOOK (existing hook content kept)"
+    fi
+else
+    echo "  [i] Not inside a git repository - skipped the commit hook"
+fi
 
-# 5. Inject MCP into VS Code workspace if .vscode exists
-if (Test-Path ".vscode") {{
-    $vscodeSettings = ".vscode\\settings.json"
-    try {{
-        $vsc = if (Test-Path $vscodeSettings) {{ Get-Content $vscodeSettings -Raw | ConvertFrom-Json }} else {{ [pscustomobject]@{{}} }}
-        if (-not $vsc.mcpServers) {{ $vsc | Add-Member -Name "mcpServers" -MemberType NoteProperty -Value ([pscustomobject]@{{}}) }}
-        $vsc.mcpServers | Add-Member -Name "learnloop" -MemberType NoteProperty -Value $mcpDef -Force
-        $vsc | ConvertTo-Json -Depth 10 | Set-Content -Path $vscodeSettings -Encoding utf8
-        Write-Host "  [OK] Injected LearnLoop into VS Code ($vscodeSettings)" -ForegroundColor Green
-    }} catch {{
-        Write-Host "  [!] VS Code settings update skipped: $_" -ForegroundColor Yellow
-    }}
-}}
+# 2. Register the MCP server in each installed tool's USER-LEVEL config
+PY=""; for c in python3 python; do
+    if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' 2>/dev/null; then PY="$c"; break; fi
+done
+if [ -n "$PY" ]; then
+"$PY" - << 'PYEOF'
+import json, os, sys
 
-# 6. Inject MCP into Cursor workspace (.cursor/mcp.json)
-try {{
-    $cursorDir = ".cursor"
-    if (-not (Test-Path $cursorDir)) {{ New-Item -ItemType Directory -Path $cursorDir -Force | Out-Null }}
-    $cursorPath = Join-Path $cursorDir "mcp.json"
-    $ccfg = if (Test-Path $cursorPath) {{ Get-Content $cursorPath -Raw | ConvertFrom-Json }} else {{ [pscustomobject]@{{}} }}
-    if (-not $ccfg.mcpServers) {{ $ccfg | Add-Member -Name "mcpServers" -MemberType NoteProperty -Value ([pscustomobject]@{{}}) }}
-    $cursorDef = [pscustomobject]@{{
-        url = "{base_url}/mcp"
-    }}
-    $ccfg.mcpServers | Add-Member -Name "learnloop" -MemberType NoteProperty -Value $cursorDef -Force
-    $ccfg | ConvertTo-Json -Depth 10 | Set-Content -Path $cursorPath -Encoding utf8
-    Write-Host "  [OK] Injected LearnLoop into Cursor ($cursorPath)" -ForegroundColor Green
-}} catch {{
-    Write-Host "  [!] Cursor config update skipped: $_" -ForegroundColor Yellow
-}}
+URL = "__BASE_URL__/mcp"
+home = os.path.expanduser("~")
+if sys.platform == "darwin":
+    vscode_user = os.path.join(home, "Library", "Application Support", "Code", "User")
+else:
+    vscode_user = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.join(home, ".config")), "Code", "User")
 
-# 7. Visual & Audio Confirmation
-try {{
-    [System.Media.SystemSounds]::Asterisk.Play()
-    $wshell = New-Object -ComObject WScript.Shell
-    # 3-second auto-closing notification popup
-    $wshell.Popup("LearnLoop is now connected!`n`n• Git commits track automatically`n• Rules ingested into AGENTS.md`n• Windsurf & VS Code configured`n`nRestart IDE or reload Cascade to start.", 3, "LearnLoop Companion Active", 64) | Out-Null
-}} catch {{}}
+targets = [
+    ("Windsurf", os.path.join(home, ".codeium", "windsurf", "mcp_config.json"), "mcpServers", {"serverUrl": URL}),
+    ("Devin", os.path.join(home, ".devin", "mcp.json"), "mcpServers", {"type": "streamable-http", "url": URL}),
+    ("Cursor", os.path.join(home, ".cursor", "mcp.json"), "mcpServers", {"url": URL}),
+    ("VS Code", os.path.join(vscode_user, "mcp.json"), "servers", {"type": "http", "url": URL}),
+]
+for name, path, key, entry in targets:
+    if not os.path.isdir(os.path.dirname(path)):
+        continue  # tool not installed
+    try:
+        data = {}
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        servers = data.setdefault(key, {})
+        if "learnloop" in servers:
+            print(f"  [OK] {name}: learnloop already configured ({path})")
+            continue
+        servers["learnloop"] = entry
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        print(f"  [OK] {name}: registered learnloop ({path})")
+    except Exception as e:
+        print(f"  [!] {name}: left untouched ({e})")
+PYEOF
+else
+    echo "  [!] Python 3 not found - add the MCP URL __BASE_URL__/mcp to your tool manually"
+fi
 
-Write-Host @"
-
-  ╔═══════════════════════════════════════════════════════════════════╗
-  ║                 LEARNLOOP INTEGRATION ACTIVE                      ║
-  ║  • Server:      {base_url:<48}║
-  ║  • Commits:     Tracking automatically via Git post-commit hook    ║
-  ║  • IDEs:        Windsurf, Devin & VS Code (Direct HTTP / MCP)      ║
-  ║  • Rules:       AGENTS.md & .windsurfrules ingested                ║
-  ╚═══════════════════════════════════════════════════════════════════╝
-"@ -ForegroundColor Cyan
-Write-Host "No manual AI prompting needed for commits! Just code and git commit." -ForegroundColor Green
+echo ""
+echo "Done. Restart your editor. Nothing was written into your repository files."
+echo "For agent rules, run 'learnloop init' on a machine with the full install."
 '''
-    return script
+
+_SETUP_PS1_TEMPLATE = r'''# LearnLoop remote connector: points this machine's AI tools at __BASE_URL__
+# Writes nothing into your repositories except an additive git post-commit hook.
+Write-Host "=== LearnLoop remote connector ===" -ForegroundColor Cyan
+Write-Host "Server: __BASE_URL__" -ForegroundColor Gray
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+
+# 1. Git post-commit hook (appended; an existing hook is never replaced)
+if (Test-Path ".git") {
+    $hooksDir = ".git\hooks"
+    if (-not (Test-Path $hooksDir)) { New-Item -ItemType Directory -Path $hooksDir -Force | Out-Null }
+    $hookFile = Join-Path (Resolve-Path $hooksDir).Path "post-commit"
+    $existing = if (Test-Path $hookFile) { [IO.File]::ReadAllText($hookFile) } else { "" }
+    if ($existing -match "learnloop-hook") {
+        Write-Host "  [OK] Commit hook already installed" -ForegroundColor Green
+    } else {
+        $body = @'
+__HOOK_BODY__
+'@
+        if (-not $existing) { $existing = "#!/bin/sh`n" }
+        $new = ($existing.TrimEnd() + "`n" + $body + "`n").Replace("`r`n", "`n")
+        [IO.File]::WriteAllText($hookFile, $new, $utf8)
+        Write-Host "  [OK] Added commit reporter to $hookFile (existing hook content kept)" -ForegroundColor Green
+    }
+} else {
+    Write-Host "  [i] Not inside a git repository - skipped the commit hook" -ForegroundColor Yellow
+}
+
+# 2. Register the MCP server in each installed tool's USER-LEVEL config
+$url = "__BASE_URL__/mcp"
+$targets = @(
+    @{ Name = "Windsurf"; Path = "$env:USERPROFILE\.codeium\windsurf\mcp_config.json"; Key = "mcpServers"; Entry = @{ serverUrl = $url } },
+    @{ Name = "Devin";    Path = "$env:USERPROFILE\.devin\mcp.json";                   Key = "mcpServers"; Entry = @{ type = "streamable-http"; url = $url } },
+    @{ Name = "Cursor";   Path = "$env:USERPROFILE\.cursor\mcp.json";                  Key = "mcpServers"; Entry = @{ url = $url } },
+    @{ Name = "VS Code";  Path = "$env:APPDATA\Code\User\mcp.json";                    Key = "servers";    Entry = @{ type = "http"; url = $url } }
+)
+foreach ($t in $targets) {
+    if (-not (Test-Path (Split-Path $t.Path))) { continue }
+    try {
+        $cfg = if (Test-Path $t.Path) { Get-Content $t.Path -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
+        if (-not $cfg.PSObject.Properties[$t.Key]) { $cfg | Add-Member -Name $t.Key -MemberType NoteProperty -Value ([pscustomobject]@{}) }
+        $servers = $cfg.($t.Key)
+        if ($servers.PSObject.Properties["learnloop"]) {
+            Write-Host "  [OK] $($t.Name): learnloop already configured ($($t.Path))" -ForegroundColor Green
+            continue
+        }
+        $servers | Add-Member -Name "learnloop" -MemberType NoteProperty -Value ([pscustomobject]$t.Entry)
+        [IO.File]::WriteAllText($t.Path, ($cfg | ConvertTo-Json -Depth 10), $utf8)
+        Write-Host "  [OK] $($t.Name): registered learnloop ($($t.Path))" -ForegroundColor Green
+    } catch {
+        Write-Host "  [!] $($t.Name): left untouched ($_)" -ForegroundColor Yellow
+    }
+}
+
+Write-Host ""
+Write-Host "Done. Restart your editor. Nothing was written into your repository files." -ForegroundColor Cyan
+Write-Host "For agent rules, run 'learnloop init' on a machine with the full install."
+'''
+
+
+def _render_remote_script(template: str, base_url: str) -> str:
+    hook = _HOOK_BODY_SH.replace("__COMMIT_ENDPOINT__", f"{base_url}/api/record-commit")
+    return template.replace("__HOOK_BODY__", hook).replace("__BASE_URL__", base_url)
+
+
+@router.get("/setup.ps1", response_class=PlainTextResponse)
+async def get_setup_ps1(request: Request):
+    """One-line PowerShell connector for remote Windows machines (no repo pollution)."""
+    base_url = str(request.base_url).rstrip("/")
+    return _render_remote_script(_SETUP_PS1_TEMPLATE, base_url)
 
 
 @router.get("/setup.sh", response_class=PlainTextResponse)
 async def get_setup_sh(request: Request):
-    """Dynamic one-line Bash setup script for remote Mac/Linux machines."""
+    """One-line Bash connector for remote Mac/Linux machines (no repo pollution)."""
     base_url = str(request.base_url).rstrip("/")
-    mcp_url = f"{base_url}/mcp"
-    commit_endpoint = f"{base_url}/api/record-commit"
-    raw_rules = get_agents_rules()
-    
-    script = f'''#!/usr/bin/env bash
-set -e
-echo "=== LearnLoop One-Shot Integrator ==="
-echo "Connecting to LearnLoop Server at {base_url}..."
+    return _render_remote_script(_SETUP_SH_TEMPLATE, base_url)
 
-# 1. Ingest official AGENTS.md rules into current project
-cat << 'EOF' > AGENTS.md
-{raw_rules}
-EOF
-cp AGENTS.md .windsurfrules 2>/dev/null || true
-echo "  [OK] Ingested AGENTS.md and .windsurfrules into current project"
 
-# 2. Automatically install Git post-commit hook
-if [ -d ".git" ]; then
-    mkdir -p .git/hooks
-    cat << 'HOOKEOF' > .git/hooks/post-commit
-#!/bin/sh
-# learnloop-hook: non-blocking commit reporter
-(
-  SHA=$(git rev-parse HEAD 2>/dev/null)
-  [ -z "$SHA" ] && exit 0
-  MSG=$(git log -1 --pretty=%s 2>/dev/null)
-  COMMITTED=$(git log -1 --format=%cI 2>/dev/null)
-  FILES=$(git diff-tree --no-commit-id --name-only -r --root HEAD 2>/dev/null | tr '\n' ',' | sed 's/,$//')
-  
-  curl -s -X POST "{commit_endpoint}" \
-    -H "Content-Type: application/json" \
-    -d "{{\\"sha\\":\\"$SHA\\",\\"message\\":\\"$MSG\\",\\"committed_at\\":\\"$COMMITTED\\",\\"files\\":\\"$FILES\\"}}" >/dev/null 2>&1
-) &
-exit 0
-HOOKEOF
-    chmod +x .git/hooks/post-commit
-    echo "  [OK] Installed Git post-commit hook (automatic tracking on every git commit)"
-fi
+# ---------------------------------------------------------------------------
+# Local setup wizard (`learnloop setup` / `learnloop gui` / GET /setup)
+# ---------------------------------------------------------------------------
 
-# 3. Configure IDEs (Windsurf, Devin, VS Code, Cursor)
-if command -v python3 >/dev/null 2>&1; then
-python3 - << 'PYEOF'
-import json, os
+_WIZARD_IDES = ("vscode", "cursor", "claude", "windsurf", "zed")  # user-level only; never writes into a repo
 
-# Windsurf
-wp = os.path.expanduser("~/.codeium/windsurf/mcp_config.json")
-if os.path.exists(os.path.dirname(wp)):
+_WIZARD_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>LearnLoop setup</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#0B0F19;color:#FCFCFD;max-width:640px;margin:40px auto;padding:0 20px}
+h1{font-size:1.5rem}p,li{color:#c9cfdb;line-height:1.5}.card{border:1px solid #2a3350;border-radius:10px;padding:14px 16px;margin:10px 0}
+label{display:flex;gap:10px;align-items:flex-start;cursor:pointer}.tag{font-size:.75rem;color:#60A5FA;margin-left:6px}
+button{background:#3B82F6;color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:1rem;cursor:pointer}
+button:disabled{opacity:.5}pre{background:#111827;padding:12px;border-radius:8px;white-space:pre-wrap}a{color:#60A5FA}
+</style></head><body>
+<h1>LearnLoop setup</h1>
+<p>Step 1 of 2: choose the AI tools to connect. LearnLoop writes only to your <b>user-level</b> config
+(nothing is added to your repositories).</p>
+<div id="ides">Loading...</div>
+<p><button id="go" disabled>Connect selected tools</button></p>
+<pre id="out" hidden></pre>
+<div id="next" hidden>
+<p><b>Step 2 of 2:</b> restart your editor, then in each project run:</p>
+<pre>learnloop init</pre>
+<p>Optional: run <code>codegraph init</code> in a project to cut AI token use.
+<a href="/dashboard">Open the dashboard</a></p></div>
+<script>
+const $=id=>document.getElementById(id);
+fetch('/api/setup/status').then(r=>r.json()).then(d=>{
+  $('ides').innerHTML=d.ides.map(i=>`<div class="card"><label><input type="checkbox" value="${i.id}" ${i.detected?'checked':''}>
+  <span><b>${i.name}</b><span class="tag">${i.detected?'detected':'not detected'}</span><br><small>${i.desc}</small></span></label></div>`).join('');
+  $('go').disabled=false;
+}).catch(e=>{$('ides').textContent='Could not load: '+e});
+$('go').onclick=async()=>{
+  const ides=[...document.querySelectorAll('#ides input:checked')].map(x=>x.value);
+  if(!ides.length){return}
+  $('go').disabled=true;
+  const r=await fetch('/api/setup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ides})});
+  const d=await r.json();
+  $('out').hidden=false;
+  $('out').textContent=(d.results||[]).map(x=>(x.ok?'[OK] ':'[!]  ')+x.name+(x.error?': '+x.error:'')).join('\\n')
+    +((d.notices||[]).length?'\\n\\n'+d.notices.join('\\n'):'');
+  $('next').hidden=false;
+};
+</script></body></html>"""
+
+
+def _require_loopback(request: Request) -> None:
+    client = request.client.host if request.client else ""
+    if client not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        raise HTTPException(status_code=403, detail="Setup is only available from this machine")
+
+
+@router.get("/setup", response_class=HTMLResponse)
+async def setup_wizard():
+    """Local two-step setup wizard."""
+    return HTMLResponse(_WIZARD_HTML)
+
+
+@router.get("/api/setup/status")
+async def api_setup_status(request: Request):
+    _require_loopback(request)
+    from learnloop.integrator import LearnLoopIntegrator
+
+    status = LearnLoopIntegrator(project_root=Path.home()).detect_ide_status()
+    return {
+        "ides": [
+            {"id": k, "name": v["name"], "desc": v["desc"], "detected": bool(v["detected"])}
+            for k, v in status.items()
+            if k in _WIZARD_IDES
+        ]
+    }
+
+
+@router.post("/api/setup")
+async def api_setup(request: Request):
+    """Run the integrator (user-level, Ghost Mode) for the chosen tools."""
+    _require_loopback(request)
     try:
-        wdata = json.load(open(wp)) if os.path.exists(wp) else {{}}
-        wdata.setdefault("mcpServers", {{}})["learnloop"] = {{
-            "serverUrl": "{base_url}/mcp"
-        }}
-        with open(wp, "w") as f:
-            json.dump(wdata, f, indent=2)
-        print("  [OK] Injected LearnLoop into Windsurf")
-    except Exception as e:
-        print(f"  [!] Windsurf settings update skipped: {{e}}")
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "Invalid JSON"})
+    ides = [i for i in (body.get("ides") or []) if i in _WIZARD_IDES]
+    if not ides:
+        return JSONResponse(status_code=400, content={"error": "Choose at least one tool"})
 
-# Devin Desktop on Linux/Mac
-dp = os.path.expanduser("~/.devin/mcp.json")
-if os.path.exists(os.path.dirname(dp)):
-    try:
-        ddata = json.load(open(dp)) if os.path.exists(dp) else {{}}
-        ddata.setdefault("mcpServers", {{}})["learnloop"] = {{
-            "type": "streamable-http",
-            "url": "{base_url}/mcp"
-        }}
-        with open(dp, "w") as f:
-            json.dump(ddata, f, indent=2)
-        print("  [OK] Injected LearnLoop into Devin Desktop")
-    except Exception as e:
-        print(f"  [!] Devin settings update skipped: {{e}}")
+    from learnloop.integrator import LearnLoopIntegrator
 
-# VS Code workspace if .vscode exists
-if os.path.exists(".vscode"):
-    vp = ".vscode/settings.json"
-    try:
-        vdata = json.load(open(vp)) if os.path.exists(vp) else {{}}
-        vdata.setdefault("mcpServers", {{}})["learnloop"] = {{
-            "type": "streamable-http",
-            "url": "{base_url}/mcp"
-        }}
-        with open(vp, "w") as f:
-            json.dump(vdata, f, indent=2)
-        print("  [OK] Injected LearnLoop into VS Code (.vscode/settings.json)")
-    except Exception as e:
-        print(f"  [!] VS Code settings update skipped: {{e}}")
-
-# Cursor workspace (.cursor/mcp.json)
-try:
-    os.makedirs(".cursor", exist_ok=True)
-    cp = ".cursor/mcp.json"
-    cdata = json.load(open(cp)) if os.path.exists(cp) else {{}}
-    cdata.setdefault("mcpServers", {{}})["learnloop"] = {{
-        "url": "{base_url}/mcp"
-    }}
-    with open(cp, "w") as f:
-        json.dump(cdata, f, indent=2)
-    print("  [OK] Injected LearnLoop into Cursor (.cursor/mcp.json)")
-except Exception as e:
-    print(f"  [!] Cursor settings update skipped: {{e}}")
-PYEOF
-fi
-
-echo "Successfully integrated LearnLoop MCP and Rules on the fly!"
-echo "Every 'git commit' will now track automatically without manual prompting!"
-'''
-    return script
+    integrator = LearnLoopIntegrator(project_root=Path.home())
+    integrator.quiet = True
+    results = []
+    for ide in ides:
+        try:
+            ok = integrator.integrate_ide(ide)
+            results.append({"id": ide, "name": ide, "ok": bool(ok)})
+        except Exception as exc:  # report, keep going
+            results.append({"id": ide, "name": ide, "ok": False, "error": str(exc)})
+    return {"results": results, "notices": list(integrator.notices)}
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

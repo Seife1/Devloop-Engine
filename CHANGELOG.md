@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Enriched explanation prompts with verifiable execution traces and call relationships.
 
 ### Fixed
+- **`/setup` wizard now exists**: `learnloop setup`, `learnloop gui` and `GET /setup` open a real two-step wizard (choose tools, then `learnloop init`) backed by `POST /api/setup`, which runs the integrator in user-level Ghost Mode only and refuses non-loopback clients.
+- **Server `/setup.ps1` and `/setup.sh` no longer pollute repositories**: they used to overwrite `AGENTS.md`, `.windsurfrules` and any existing `post-commit` hook, and create `.cursor/mcp.json` / edit `.vscode/settings.json` in the current repo. They now append (never replace) a commit hook, register the MCP URL in user-level configs only, skip unparseable configs instead of overwriting them, and write hooks without a BOM.
 - **CodeGraph bridge now matches the real index schema** (`nodes`/`edges` with `kind`, `file_path`, `start_line`; edge kinds `calls`/`references`/`imports`). Structural rows (`file`, `import`, `export`, `parameter`) and `contains` edges are excluded. Previously it assumed `symbols`/`edges.type` and would have silently returned nothing on a real index.
 - `list_stale_items` is read-only again (no database writes or commits) and computes each commit's blast radius once per call instead of once per item.
 - CodeGraph failures in tours, symbol anchoring and sync now log a warning instead of failing silently.
