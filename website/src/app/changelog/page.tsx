@@ -6,9 +6,22 @@ export const metadata = {
 export default function ChangelogPage() {
   const releases = [
     {
+      version: "v0.13.0",
+      date: "November 18, 2026",
+      tag: "Latest",
+      summary: "CodeGraph Integration, Agent Rules for VS Code & Zed, Safer Installers",
+      changes: [
+        "Optional CodeGraph bridge: knowledge items anchor to real code symbols, staleness uses call-graph impact, and agents are told to call codegraph_explore before grep.",
+        "Agent rules now reach VS Code (user-level Copilot instructions) and Zed (personal AGENTS.md); the MCP server also sends its rules via the protocol instructions field.",
+        "learnloop init and doctor report CodeGraph status and the exact next step; doctor flags missing agent rules.",
+        "Fixed a cross-process migration race on fresh databases and the standalone binary re-invoking itself (hook worker, daemon, doctor probe).",
+        "Installers verify downloads against SHA-256 checksums and fall back to source with a stated reason; /setup wizard added and server installers no longer write into repositories.",
+      ],
+    },
+    {
       version: "v0.12.0",
       date: "November 9, 2026",
-      tag: "Latest",
+      tag: "Stable",
       summary: "Process-Safe SQLite Migrations, Baseline File Indexing & In-Band Guidance Discovery",
       changes: [
         "Delivered canonical agent guidance over MCP resources (learnloop://instructions/current) and verifiable capability discovery via explore_project(action='guidance').",

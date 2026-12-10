@@ -1,7 +1,6 @@
 {
-  "version": "0.11.1",
-  "release_date": "2026-11-07",
+  "version": "0.13.0",
+  "release_date": "2026-11-18",
   "changelog_url": "https://learnloop.seife.workers.dev/changelog",
-  "release_notes": "Added native user-level VS Code Copilot instruction files (~/.copilot/instructions/learnloop.instructions.md) with applyTo frontmatter and automated chat.instructionsFilesLocations configuration in settings.json."
+  "release_notes": "CodeGraph integration, agent rules for VS Code and Zed, verified installers, /setup wizard."
 }
-

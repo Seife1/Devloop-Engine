@@ -13,7 +13,7 @@ export default function Footer() {
             Close the gap between what AI builds and what you can defend. Open-source local-first MCP server engine.
           </p>
           <div className="text-[11px] text-zinc-500 tracking-wider uppercase font-mono mt-2">
-            Local-first • 0 telemetry • Open source
+            Local-first • no usage data • Open source
           </div>
         </div>
 

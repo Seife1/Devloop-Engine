@@ -10,7 +10,7 @@ short, targeted practice to close the gap.
 > - **Zero Repo Pollution:** LearnLoop runs completely in the background without injecting `.learn/` folders or creating PR/git clutter. Workspace artifacts (commit queues, concept logs, terminal scripts) are isolated in `~/.learnloop/workspaces/<hash>/`.
 > - **Local SQLite DB:** Your learning logs, review history, and commit tracking stay entirely on your disk.
 > - **Local Dashboard:** Runs strictly on `http://127.0.0.1:8765` in read-only mode with zero external CDN dependencies.
-> - **Zero Telemetry:** NO data is transmitted to external servers, cloud metrics, or third parties—not even the creator.
+> - **No usage data sent:** LearnLoop transmits no usage data. Its only network call is a once-a-day GET of the public `version.json` (update check). The optional [CodeGraph](https://github.com/colbymchenry/codegraph) tool is separate and has its own anonymous usage stats; run `codegraph telemetry off` to disable them.
 
 **Core idea:** *exposure* (what the AI built, verified against git) is tracked separately from *mastery*
 (what you demonstrated in your own graded attempts and explain-backs).
@@ -23,14 +23,14 @@ short, targeted practice to close the gap.
 > **How to protect yourself:**
 > 1. **Commit frequently:** LearnLoop verifies AI work through Git commits. Uncommitted code is invisible.
 > 2. **Take the tour:** Ask your AI *"give me a tour"* to understand entry points, data flows, and folder layout.
-> 3. **Explain it back:** Check `.learn/concepts.md` and explain components in your own words.
+> 3. **Explain it back:** Run `learnloop concepts` (the file lands in `~/.learnloop/workspaces/<hash>/concepts.md`, or `.learn/concepts.md` if your repo already has a `.learn/` folder) and explain components in your own words.
 
 ```
 Agent --intent--> track_intent(action="start_session") --\
                                                          +--> track_intent(action="reconcile") --> verified exposure
 git post-commit --> .learn/queue -----------------------/                                         (+ your attempts => mastery)
 
-Agent/Learner --> manage_knowledge(action="register") --> concepts.md
+Agent/Learner --> manage_knowledge(action="register") --> concepts.md (workspace dir)
 git commits   --> staleness detection                 --> manage_knowledge(action="list", stale_only=True)
 ```
 
@@ -162,7 +162,7 @@ pytest tests/test_queue_ingestion.py -v
 - `learnloop dashboard [--port 8765] [--gui]`: Web dashboard on `127.0.0.1:8765` (optional `--gui` window).
 - `learnloop record-commit [--repo .]`: Record recent commit metadata (called by git hook).
 - `learnloop backfill [--repo .] [--limit 50]`: Ingest existing commit history.
-- `learnloop concepts [--repo .]`: Regenerate `.learn/concepts.md`.
+- `learnloop concepts [--repo .]`: Regenerate `concepts.md` (workspace dir under `~/.learnloop/workspaces/`, or `.learn/` if it already exists).
 - `learnloop review [--repo .]`: Interactive spaced repetition review.
 - `learnloop briefing [--repo .]`: Session-start briefing.
 - `learnloop doctor`: Verify database, taxonomy, hooks, daemon reachability, and AI trust evidence.

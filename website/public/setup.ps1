@@ -59,20 +59,65 @@ if ($localDist -and (Test-Path $localDist)) {
     $installed = $true
 } else {
     Write-Host "[1/3] Standalone binary & environment check (Windows $arch)..." -ForegroundColor Cyan
-    $releaseUrl = "https://github.com/Seife1/Devloop-Engine/releases/latest/download/learnloop-windows-x64.exe"
+    $assetName = "learnloop-windows-x64.exe"
+    $releaseBase = if ($env:LEARNLOOP_RELEASE_BASE) { $env:LEARNLOOP_RELEASE_BASE } else { "https://learnloop.seife.workers.dev/dl" }
+    $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("learnloop-" + [Guid]::NewGuid().ToString("N"))
+    $fallbackReason = $null
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -Uri $releaseUrl -OutFile $exePath -UseBasicParsing -ErrorAction Stop
-        Write-Host "      [OK] Downloaded standalone binary" -ForegroundColor Green
-        $installed = $true
+        New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+        $tmpExe = Join-Path $tmpDir $assetName
+        $tmpSums = Join-Path $tmpDir "checksums.txt"
+        try {
+            Invoke-WebRequest -Uri "$releaseBase/$assetName" -OutFile $tmpExe -UseBasicParsing -ErrorAction Stop
+        } catch {
+            $fallbackReason = "no prebuilt binary is published for this release ($assetName)"
+        }
+        if (-not $fallbackReason) {
+            try {
+                Invoke-WebRequest -Uri "$releaseBase/checksums.txt" -OutFile $tmpSums -UseBasicParsing -ErrorAction Stop
+            } catch {
+                $fallbackReason = "the release has no checksums.txt, so the download cannot be verified"
+            }
+        }
+        if (-not $fallbackReason) {
+            $expected = $null
+            foreach ($line in (Get-Content $tmpSums)) {
+                if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$' -and $Matches[2] -eq $assetName) {
+                    $expected = $Matches[1]
+                    break
+                }
+            }
+            $actual = (Get-FileHash -Path $tmpExe -Algorithm SHA256).Hash
+            if (-not $expected -or ($expected -ne $actual)) {
+                $fallbackReason = "checksum mismatch for $assetName (refusing to install an unverified binary)"
+            }
+        }
+        if (-not $fallbackReason) {
+            Move-Item -Path $tmpExe -Destination $exePath -Force
+            Write-Host "      [OK] Downloaded and verified standalone binary (SHA-256)" -ForegroundColor Green
+            $installed = $true
+        }
     } catch {
-        # Fall back to package engine silently
+        $fallbackReason = "binary download failed: $($_.Exception.Message)"
+    } finally {
+        Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($fallbackReason) {
+        Write-Host "      Installing from source instead: $fallbackReason." -ForegroundColor Yellow
+        Write-Host "      This needs git and internet access and takes about a minute." -ForegroundColor DarkGray
     }
 }
 
 if (-not $installed) {
     Write-Host "[1/3] Setting up environment..." -ForegroundColor Cyan
     $pyInstalled = $false
+
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        Write-Host "  Error: git is required to install LearnLoop from source, and was not found." -ForegroundColor Red
+        Write-Host "  Install Git for Windows (https://git-scm.com/download/win) and run this installer again." -ForegroundColor Red
+        exit 1
+    }
 
     # 1. Primary: If uv is installed, use it
     if (Get-Command uv -ErrorAction SilentlyContinue) {
@@ -154,6 +199,43 @@ if ([string]::IsNullOrWhiteSpace($userPath)) {
     $env:Path = "$env:Path;$binDir"
 }
 
+# CodeGraph AST Intelligence Engine (optional companion)
+Write-Host ""
+Write-Host "  ----------------------------------------------------------------" -ForegroundColor DarkCyan
+Write-Host "   OPTIONAL: CodeGraph code intelligence (github.com/colbymchenry/codegraph)" -ForegroundColor Cyan
+Write-Host "   Pre-indexes your repo so AI agents use fewer tokens finding code" -ForegroundColor DarkGray
+Write-Host "  ----------------------------------------------------------------" -ForegroundColor DarkCyan
+$cgInstalled = $false
+if (Get-Command codegraph -ErrorAction SilentlyContinue) {
+    Write-Host "  [OK] CodeGraph CLI already installed." -ForegroundColor Green
+    $cgInstalled = $true
+} else {
+    $installCg = 'n'
+    # Ask only when a person can answer; never block non-interactive runs.
+    if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+        Write-Host "   This runs the upstream installer from the CodeGraph repo's main branch." -ForegroundColor DarkGray
+        Write-Host "   Note: CodeGraph is a separate tool and reports anonymous usage stats unless you run: codegraph telemetry off" -ForegroundColor DarkGray
+        $installCg = Read-Host "  Install CodeGraph? (y/N)"
+    }
+    if ($installCg -eq 'y' -or $installCg -eq 'Y') {
+        Write-Host "  Installing CodeGraph standalone binary..." -ForegroundColor Cyan
+        try {
+            irm https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.ps1 | iex
+            $cgBin = Join-Path $HOME ".codegraph\bin"
+            if ((Get-Command codegraph -ErrorAction SilentlyContinue) -or (Test-Path (Join-Path $cgBin "codegraph.exe"))) {
+                Write-Host "  [OK] CodeGraph installed. In each project, run: codegraph init" -ForegroundColor Green
+                $cgInstalled = $true
+            } else {
+                Write-Host "  [SKIP] CodeGraph installer finished but 'codegraph' was not found." -ForegroundColor Yellow
+            }
+        } catch {
+            Write-Host "  [SKIP] CodeGraph installation failed: $($_.Exception.Message). LearnLoop is unaffected." -ForegroundColor Yellow
+        }
+    } else {
+        Write-Host "  [SKIP] CodeGraph not installed. Install later: npm i -g @colbymchenry/codegraph" -ForegroundColor DarkGray
+    }
+}
+
 # Verification check
 Write-Host "[3/3] Verifying installation & local database..." -ForegroundColor Cyan
 $prevEap = $ErrorActionPreference
@@ -173,6 +255,11 @@ Write-Host "  +-------------------------------------------------------------+" -
 Write-Host "  * Executable:      $exePath" -ForegroundColor White
 Write-Host "  * User PATH:       ~/.learnloop/bin permanently added" -ForegroundColor White
 Write-Host "  * Architecture:    100% Local SQLite - Zero telemetry sent" -ForegroundColor White
+if ($cgInstalled) {
+    Write-Host "  * CodeGraph:       Installed - run `codegraph init` in each project to index it" -ForegroundColor Cyan
+} else {
+    Write-Host "  * CodeGraph:       Not installed (optional: irm .../install.ps1 | iex)" -ForegroundColor DarkGray
+}
 if ($detectedEditors.Count -gt 0) {
     Write-Host "  * Detected IDEs:   $editorsStr (MCP ready)" -ForegroundColor Cyan
 }

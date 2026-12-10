@@ -28,7 +28,7 @@ const BENCHMARK_DATA: Record<ModelKey, ModelData> = {
   claude35: {
     name: "Claude 3.5 Sonnet",
     provider: "Anthropic",
-    tokenizer: "Anthropic BPE / cl100k",
+    tokenizer: "Claude tokenizer is not public; approximated",
     clusteredSchema: 2158,
     legacySchema: 2840,
     savingsPercent: 24.0,
@@ -263,7 +263,7 @@ export default function TokenBenchmark() {
             <span className="text-xs font-mono text-zinc-400 font-normal">tokens / turn</span>
           </div>
           <div className="text-[11px] text-zinc-500 mt-1 font-mono">
-            {model.tokenizer}
+            {model.tokenizer} · estimate, not measured on live traffic
           </div>
         </div>
 

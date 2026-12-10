@@ -153,7 +153,7 @@ export default function DownloadSection() {
 
             <div className="flex items-center gap-2 px-3.5 py-2 bg-zinc-50 border border-zinc-200 rounded-lg text-[11px] font-mono text-zinc-600 shrink-0 self-start sm:self-auto shadow-sm">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              <span>100% Local • Zero Telemetry</span>
+              <span>100% Local • No usage data sent</span>
             </div>
           </div>
 
@@ -257,7 +257,7 @@ export default function DownloadSection() {
             🔒 100% Local SQLite Storage
           </div>
           <div className="p-3.5 border border-zinc-200 bg-white rounded-lg shadow-sm">
-            🚫 Zero Telemetry or External Sync
+            🚫 No usage data or external sync (only a daily version check)
           </div>
           <div className="p-3.5 border border-zinc-200 bg-white rounded-lg shadow-sm">
             👻 Ghost Mode Zero Workspace Pollution
