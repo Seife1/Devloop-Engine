@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.13.0] - 2026-11-18
+
+### Added
+- **CodeGraph AST Intelligence Bridge (`src/learnloop/services/codegraph_service.py`)**:
+  - Implemented read-only SQLite adapter to local `.codegraph/codegraph.db` with safe context-managed connection closing on Windows.
+  - Sub-millisecond symbol resolution (`search_symbols`, `get_symbol`, `get_symbols_in_file`).
+  - Bidirectional call graph queries (`get_callers`, `get_callees`) over Tree-sitter edges.
+  - BFS transitive blast-radius calculation (`get_blast_radius`) with depth bounds.
+  - Shortest-path execution trace discovery (`get_call_trace`).
+  - In-degree centrality classification for dynamic 3-band cognitive hierarchy (`get_cognitive_bands`).
+- **Database Schema Migration 017 (`017_codegraph_symbols.sql`)**:
+  - Added `item_symbols` table anchoring knowledge items to AST symbol definitions with cascading deletes.
+  - Added `commit_impacted_symbols` table tracking transitive symbol-level commit blast radius.
+  - Added `codegraph_sync` table recording per-project AST index timestamps, symbol counts, and edge statistics.
+- **Dual MCP Server Co-Registration (`src/learnloop/integrator.py`)**:
+  - Automatically discovers local CodeGraph binaries (`codegraph` on PATH or `~/.codegraph/bin/`). No `npx` fallback: only an installed binary is registered.
+  - Emits schema-compliant dual MCP server stanzas for VS Code (`servers`), Zed (`context_servers`), Cursor, Claude, Windsurf, and Antigravity (`mcpServers`).
+  - Never overwrites an existing `codegraph` MCP entry. `uninstall` removes a `codegraph` entry only where LearnLoop added it (tracked in `~/.learnloop/codegraph_registered.json`).
+  - Added canonical agent rule 9 ("Code lookup"): prefer `codegraph_explore` over grep/Read when available, to cut token use. Existing installs pick it up on re-integration with `--force`.
+- **Opt-in CodeGraph Detection in Setup Scripts (`setup.ps1`, `setup.sh`)**:
+  - Added interactive prompt to install CodeGraph standalone binary during environment setup (`irm ... | iex` / `curl ... | sh`).
+  - Wrapped with non-blocking error guards to guarantee LearnLoop installation never fails if CodeGraph download is skipped.
+- **AST-Enhanced Staleness & Invariant Drift (`src/learnloop/services/knowledge_service.py`)**:
+  - Evaluates commit changes against AST symbols and transitive blast radius.
+  - Emits actionable invariant drift alerts (`symbol_direct` vs `transitive_blast_radius`) with causal and impacted symbol attribution.
+- **Topological Codebase Tours & Trace Challenges (`src/learnloop/services/tour_service.py`)**:
+  - Dynamic Cognitive Band grouping based on in-degree centrality (Band 1 = entrypoints, Band 2 = orchestrators, Band 3 = core utilities).
+  - Enriched explanation prompts with verifiable execution traces and call relationships.
+
+---
+
 ## [0.12.0] - 2026-11-09
 
 ### Added

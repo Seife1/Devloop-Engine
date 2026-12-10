@@ -154,6 +154,34 @@ if ([string]::IsNullOrWhiteSpace($userPath)) {
     $env:Path = "$env:Path;$binDir"
 }
 
+# CodeGraph AST Intelligence Engine (optional companion)
+Write-Host ""
+Write-Host "  ----------------------------------------------------------------" -ForegroundColor DarkCyan
+Write-Host "   OPTIONAL: CodeGraph AST Code Intelligence (codegraph.dev)" -ForegroundColor Cyan
+Write-Host "   Pre-indexes your repo for AI agents: symbols, callers, traces" -ForegroundColor DarkGray
+Write-Host "  ----------------------------------------------------------------" -ForegroundColor DarkCyan
+$cgInstalled = $false
+if (Get-Command codegraph -ErrorAction SilentlyContinue) {
+    Write-Host "  [OK] CodeGraph CLI already installed." -ForegroundColor Green
+    $cgInstalled = $true
+} else {
+    $installCg = Read-Host "  Install CodeGraph for AST code intelligence? (Y/n)"
+    if ($installCg -ne 'n' -and $installCg -ne 'N') {
+        Write-Host "  Installing CodeGraph standalone binary..." -ForegroundColor Cyan
+        try {
+            irm https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.ps1 | iex
+            if (Get-Command codegraph -ErrorAction SilentlyContinue) {
+                Write-Host "  [OK] CodeGraph installed successfully." -ForegroundColor Green
+                $cgInstalled = $true
+            }
+        } catch {
+            Write-Host "  [SKIP] CodeGraph installation failed (non-blocking)." -ForegroundColor Yellow
+        }
+    } else {
+        Write-Host "  [SKIP] CodeGraph skipped. Install later: irm https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.ps1 | iex" -ForegroundColor DarkGray
+    }
+}
+
 # Verification check
 Write-Host "[3/3] Verifying installation & local database..." -ForegroundColor Cyan
 $prevEap = $ErrorActionPreference
@@ -173,6 +201,11 @@ Write-Host "  +-------------------------------------------------------------+" -
 Write-Host "  * Executable:      $exePath" -ForegroundColor White
 Write-Host "  * User PATH:       ~/.learnloop/bin permanently added" -ForegroundColor White
 Write-Host "  * Architecture:    100% Local SQLite - Zero telemetry sent" -ForegroundColor White
+if ($cgInstalled) {
+    Write-Host "  * CodeGraph:       Installed (AST intelligence active)" -ForegroundColor Cyan
+} else {
+    Write-Host "  * CodeGraph:       Not installed (optional: irm .../install.ps1 | iex)" -ForegroundColor DarkGray
+}
 if ($detectedEditors.Count -gt 0) {
     Write-Host "  * Detected IDEs:   $editorsStr (MCP ready)" -ForegroundColor Cyan
 }

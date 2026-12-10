@@ -293,6 +293,7 @@ def register(mcp: FastMCP, db: Db, settings: Settings) -> None:
         quality: Annotated[int, Field(ge=0, le=5)] | None = None,
         confidence: Annotated[int, Field(ge=1, le=5)] | None = None,
         model_name: str | None = None,
+        symbols: list[str] | None = None,
     ) -> dict[str, Any]:
         """Manage project knowledge items, explain-backs, readiness metrics, and questions.
 
@@ -348,6 +349,7 @@ def register(mcp: FastMCP, db: Db, settings: Settings) -> None:
                     files=files,
                     summary=summary,
                     tags=tags,
+                    symbols=symbols,
                 )
 
             elif action == "list":
@@ -496,12 +498,37 @@ def register(mcp: FastMCP, db: Db, settings: Settings) -> None:
             elif action in ("refresh_index", "sync"):
                 files = knowledge_service.sync_project_files(conn, pid)
                 tech = technology_service.refresh_technologies(conn, project_id=pid)
-                return {
+                cg_stats = None
+                try:
+                    repo_row = conn.execute("SELECT repo_path FROM projects WHERE id=?", (pid,)).fetchone()
+                    if repo_row and repo_row["repo_path"]:
+                        from learnloop.services.codegraph_service import CodeGraphService
+                        cg = CodeGraphService(Path(repo_row["repo_path"]))
+                        if cg.is_available:
+                            stats = cg.get_stats()
+                            now_s = clock.iso(clock.utcnow())
+                            conn.execute(
+                                "INSERT INTO codegraph_sync (project_id, last_synced_at, symbol_count, edge_count, db_path) "
+                                "VALUES (?, ?, ?, ?, ?) "
+                                "ON CONFLICT(project_id) DO UPDATE SET "
+                                "last_synced_at=excluded.last_synced_at, symbol_count=excluded.symbol_count, "
+                                "edge_count=excluded.edge_count, db_path=excluded.db_path",
+                                (pid, now_s, stats.get("symbol_count", 0), stats.get("edge_count", 0), stats.get("db_path")),
+                            )
+                            conn.commit()
+                            cg_stats = stats
+                except Exception as exc:
+                    log.debug("CodeGraph sync check skipped: %s", exc)
+
+                res_payload: dict[str, Any] = {
                     "project_id": pid,
                     "indexed_files_count": len(files),
                     "technologies_count": tech.get("count", 0),
                     "status": "synchronized",
                 }
+                if cg_stats:
+                    res_payload["codegraph"] = cg_stats
+                return res_payload
 
             elif action == "add_fact":
                 if not topic or not fact or not source_url or not source_title or not retrieved_at:

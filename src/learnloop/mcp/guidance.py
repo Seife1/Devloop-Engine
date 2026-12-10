@@ -88,6 +88,7 @@ When operating across different hosts, plugins, or repository configurations, re
 - **Actions**:
   - Call `explore_project(action="tour")` or `explore_project(action="refresh_tech")`.
   - Call `explore_project(action="guidance")` to verify active project capabilities and rules.
+- **Code lookup**: if a `codegraph_explore` tool is available, call it before grep or reading files to find or understand code. Fall back to normal tools if it reports the project is not indexed.
 
 ---
 

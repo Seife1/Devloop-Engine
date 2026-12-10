@@ -119,6 +119,36 @@ def get_project_tour(
     uncovered_sample = uncovered[:max_uncovered]
     uncovered_truncated = len(uncovered) > max_uncovered
 
+    # Check for CodeGraph topological analysis
+    graph_enhanced = False
+    topological_entrypoints: list[dict[str, Any]] = []
+    band_counts: dict[str, int] = {}
+    try:
+        from pathlib import Path
+        repo_row = conn.execute("SELECT repo_path FROM projects WHERE id=?", (project_id,)).fetchone()
+        if repo_row and repo_row["repo_path"]:
+            from learnloop.services.codegraph_service import CodeGraphService
+            cg = CodeGraphService(Path(repo_row["repo_path"]))
+            if cg.is_available:
+                cg_bands = cg.get_cognitive_bands()
+                band_counts = {
+                    "basic": len(cg_bands.get("basic", [])),
+                    "intermediate": len(cg_bands.get("intermediate", [])),
+                    "advanced": len(cg_bands.get("advanced", [])),
+                }
+                topological_entrypoints = [
+                    {
+                        "name": s["name"],
+                        "file": s.get("file"),
+                        "type": s.get("type", "unknown"),
+                        "line": s.get("line"),
+                    }
+                    for s in cg_bands.get("basic", [])[:15]
+                ]
+                graph_enhanced = True
+    except Exception as exc:
+        pass
+
     bundle: dict[str, Any] = {
         "project_id": project_id,
         "learner_profile": profile,
@@ -129,7 +159,11 @@ def get_project_tour(
         "uncovered_files": uncovered_sample,
         "uncovered_truncated": uncovered_truncated,
         "uncovered_total": len(uncovered),
+        "graph_enhanced": graph_enhanced,
     }
+    if graph_enhanced:
+        bundle["topological_entrypoints"] = topological_entrypoints
+        bundle["cognitive_band_counts"] = band_counts
     if include_protocol:
         bundle["protocol"] = TOUR_PROTOCOL
     return bundle

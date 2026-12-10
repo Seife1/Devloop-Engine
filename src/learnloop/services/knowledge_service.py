@@ -178,6 +178,7 @@ def register_knowledge_item(
     files: list[str],
     summary: str,
     tags: list[str] | None = None,
+    symbols: list[str] | list[dict[str, Any]] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Register or update a knowledge item for the project.
@@ -290,11 +291,92 @@ def register_knowledge_item(
             [(item_id, t) for t in dict.fromkeys(cleaned_tags)],
         )
 
+    # CodeGraph AST symbol anchoring (if item_symbols table is present)
+    anchored_symbols: list[dict[str, Any]] = []
+    has_symbols_table = bool(
+        conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='item_symbols'").fetchone()
+    )
+    if has_symbols_table:
+        conn.execute("DELETE FROM item_symbols WHERE item_id=?", (item_id,))
+        try:
+            from learnloop.services.codegraph_service import CodeGraphService
+            repo_p = Path(project["repo_path"])
+            cg = CodeGraphService(repo_p)
+
+            target_symbols: list[dict[str, Any]] = []
+            if symbols:
+                for s in symbols:
+                    if isinstance(s, dict):
+                        target_symbols.append({
+                            "name": str(s.get("name", "")).strip(),
+                            "type": str(s.get("type", "unknown")),
+                            "file": str(s.get("file", norm_files[0])),
+                            "line_start": s.get("line_start"),
+                            "line_end": s.get("line_end"),
+                            "signature": s.get("signature"),
+                        })
+                    elif isinstance(s, str) and s.strip():
+                        sym_info = cg.get_symbol(s.strip()) if cg.is_available else None
+                        if sym_info:
+                            target_symbols.append({
+                                "name": s.strip(),
+                                "type": str(sym_info.get("type", "unknown")),
+                                "file": str(sym_info.get("file", norm_files[0])),
+                                "line_start": sym_info.get("line"),
+                                "line_end": sym_info.get("end_line"),
+                                "signature": sym_info.get("signature"),
+                            })
+                        else:
+                            target_symbols.append({
+                                "name": s.strip(),
+                                "type": "unknown",
+                                "file": norm_files[0],
+                                "line_start": None,
+                                "line_end": None,
+                                "signature": None,
+                            })
+            elif cg.is_available:
+                # Auto-extract top symbols defined in the item's files
+                for f in norm_files:
+                    for sym in cg.get_symbols_in_file(f):
+                        if len(target_symbols) >= 8:
+                            break
+                        target_symbols.append({
+                            "name": sym["name"],
+                            "type": str(sym.get("type", "unknown")),
+                            "file": f,
+                            "line_start": sym.get("line"),
+                            "line_end": sym.get("end_line"),
+                            "signature": sym.get("signature"),
+                        })
+
+            for ts in target_symbols:
+                if ts["name"]:
+                    sym_id = _new_id()
+                    conn.execute(
+                        "INSERT INTO item_symbols (id, item_id, symbol_name, symbol_type, file_path, line_start, line_end, signature, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            sym_id,
+                            item_id,
+                            ts["name"],
+                            ts["type"],
+                            ts["file"],
+                            ts.get("line_start"),
+                            ts.get("line_end"),
+                            ts.get("signature"),
+                            now_s,
+                        ),
+                    )
+                    anchored_symbols.append(ts)
+        except Exception as exc:
+            log.debug("CodeGraph symbol anchoring skipped: %s", exc)
+
     conn.commit()
 
     written = regenerate_concept_log(conn, project_id, project["repo_path"])
 
-    return {
+    result_payload: dict[str, Any] = {
         "id": item_id,
         "project_id": project_id,
         "key": key_clean,
@@ -309,6 +391,9 @@ def register_knowledge_item(
         "created": created,
         "concept_log_written": written,
     }
+    if anchored_symbols:
+        result_payload["symbols"] = anchored_symbols
+    return result_payload
 
 
 def record_explanation(
@@ -633,6 +718,21 @@ def list_stale_items(
         )
 
     stale_items: list[dict[str, Any]] = []
+    
+    # Initialize CodeGraph service if available
+    cg = None
+    try:
+        from learnloop.services.codegraph_service import CodeGraphService
+        proj_row = conn.execute("SELECT repo_path FROM projects WHERE id=?", (project_id,)).fetchone()
+        if proj_row and proj_row["repo_path"]:
+            cg = CodeGraphService(Path(proj_row["repo_path"]))
+    except Exception as exc:
+        log.debug("CodeGraph service init skipped in list_stale_items: %s", exc)
+
+    has_symbols_table = bool(
+        conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='item_symbols'").fetchone()
+    )
+
     for item in items:
         item_files = [
             f["path"]
@@ -640,24 +740,103 @@ def list_stale_items(
                 "SELECT path FROM item_files WHERE item_id=? ORDER BY path ASC", (item["id"],)
             ).fetchall()
         ]
-        staleness_info = compute_item_staleness(
-            status=item["status"],
-            item_files=item_files,
-            baseline_commit=item["baseline_commit"],
-            baseline_committed_at=item["baseline_committed_at"],
-            commits=commits,
-        )
-        if staleness_info:
-            stale_items.append(
-                {
-                    "key": item["key"],
-                    "title": item["title"],
-                    "files": item_files,
-                    "baseline_commit": staleness_info["baseline_commit"],
-                    "baseline_committed_at": staleness_info["baseline_committed_at"],
-                    "changing_commits": staleness_info["changing_commits"],
+
+        item_symbols: list[str] = []
+        if has_symbols_table:
+            item_symbols = [
+                r["symbol_name"]
+                for r in conn.execute(
+                    "SELECT symbol_name FROM item_symbols WHERE item_id=?", (item["id"],)
+                ).fetchall()
+            ]
+
+        staleness_info = None
+        drift_type = "file_overlap"
+        impacted_symbols: list[str] = []
+        causal_symbols: list[str] = []
+
+        if cg and cg.is_available and item_symbols and item["baseline_committed_at"]:
+            cg_changing: list[dict[str, Any]] = []
+            for c in commits:
+                c_at = str(c.get("committed_at", ""))
+                if c_at <= str(item["baseline_committed_at"]):
+                    continue
+                c_files = c.get("files", [])
+                if not c_files:
+                    continue
+                mod_syms = cg.get_modified_symbols_in_files(c_files)
+                if not mod_syms:
+                    continue
+                direct_hits = set(item_symbols) & set(mod_syms)
+                blast_radius = cg.get_blast_radius(mod_syms)
+                transitive_hits = set(item_symbols) & blast_radius
+
+                if direct_hits or transitive_hits:
+                    hit_drift = "symbol_direct" if direct_hits else "transitive_blast_radius"
+                    hits = sorted(direct_hits | transitive_hits)
+                    cg_changing.append({
+                        "sha": str(c.get("sha", "")),
+                        "message": str(c.get("message", "")),
+                        "committed_at": c_at,
+                        "drift_type": hit_drift,
+                        "impacted_symbols": hits,
+                        "causal_symbols": sorted(mod_syms),
+                        "matched_files": c_files,
+                    })
+                    try:
+                        for s in direct_hits:
+                            conn.execute(
+                                "INSERT OR REPLACE INTO commit_impacted_symbols (sha, project_id, symbol_name, file_path, change_type) "
+                                "VALUES (?, ?, ?, ?, 'direct')",
+                                (c["sha"], project_id, s, c_files[0]),
+                            )
+                        for s in transitive_hits:
+                            conn.execute(
+                                "INSERT OR REPLACE INTO commit_impacted_symbols (sha, project_id, symbol_name, file_path, change_type) "
+                                "VALUES (?, ?, ?, ?, 'transitive')",
+                                (c["sha"], project_id, s, c_files[0]),
+                            )
+                        conn.commit()
+                    except Exception:
+                        pass
+
+            if cg_changing:
+                staleness_info = {
+                    "baseline_commit": item["baseline_commit"],
+                    "baseline_committed_at": item["baseline_committed_at"],
+                    "changing_commits": cg_changing[:5],
                 }
+                drift_type = cg_changing[0].get("drift_type", "symbol_direct")
+                impacted_symbols = cg_changing[0].get("impacted_symbols", [])
+                causal_symbols = cg_changing[0].get("causal_symbols", [])
+
+        # Fallback to standard file-level staleness computation if no CodeGraph hit
+        if not staleness_info:
+            staleness_info = compute_item_staleness(
+                status=item["status"],
+                item_files=item_files,
+                baseline_commit=item["baseline_commit"],
+                baseline_committed_at=item["baseline_committed_at"],
+                commits=commits,
             )
+
+        if staleness_info:
+            stale_dict: dict[str, Any] = {
+                "key": item["key"],
+                "title": item["title"],
+                "files": item_files,
+                "baseline_commit": staleness_info["baseline_commit"],
+                "baseline_committed_at": staleness_info["baseline_committed_at"],
+                "changing_commits": staleness_info["changing_commits"],
+                "drift_type": drift_type,
+            }
+            if impacted_symbols:
+                stale_dict["impacted_symbols"] = impacted_symbols
+            if causal_symbols:
+                stale_dict["causal_symbols"] = causal_symbols
+            if item_symbols:
+                stale_dict["anchored_symbols"] = item_symbols
+            stale_items.append(stale_dict)
 
     return {
         "stale_items": stale_items,
@@ -737,5 +916,37 @@ def generate_item_explanation_prompt(
         code_context=code_context,
         max_context_lines=max_context_lines,
     )
+
+    # Enrich with CodeGraph AST symbols and call trace/relationships if available
+    try:
+        from learnloop.services.codegraph_service import CodeGraphService
+        repo_p = Path(require_project(conn, project_id)["repo_path"])
+        cg = CodeGraphService(repo_p)
+        if cg.is_available:
+            sym_rows = conn.execute(
+                "SELECT symbol_name FROM item_symbols WHERE item_id=? ORDER BY rowid ASC", (item["id"],)
+            ).fetchall()
+            syms = [r["symbol_name"] for r in sym_rows]
+            if not syms and files:
+                syms = [s["name"] for s in cg.get_symbols_in_file(files[0])[:5]]
+            if len(syms) >= 2:
+                trace = cg.get_call_trace(syms[0], syms[-1])
+                if not trace and len(syms) == 2:
+                    # In case caller/callee order was inverted in declaration
+                    trace = cg.get_call_trace(syms[-1], syms[0])
+                if trace:
+                    prompt_data["call_trace"] = trace
+                    prompt_data["trace_challenge"] = (
+                        f"Describe the call path from '{trace[0]}' to '{trace[-1]}': {' -> '.join(trace)}"
+                    )
+            elif len(syms) == 1:
+                callers = [c["name"] for c in cg.get_callers(syms[0])[:4]]
+                callees = [c["name"] for c in cg.get_callees(syms[0])[:4]]
+                if callers or callees:
+                    prompt_data["call_relationships"] = {"callers": callers, "callees": callees}
+            if syms:
+                prompt_data["anchored_symbols"] = syms
+    except Exception as exc:
+        log.debug("CodeGraph prompt enrichment skipped: %s", exc)
     
     return prompt_data

@@ -19,7 +19,7 @@ if sys.platform == "win32":
 import json
 import shutil
 from pathlib import Path
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Tuple
 import argparse
 import subprocess
 
@@ -450,6 +450,84 @@ class LearnLoopIntegrator:
 
         return "learnloop"
 
+    @staticmethod
+    def _resolve_codegraph_command() -> Optional[Tuple[str, List[str]]]:
+        """Resolve the safest executable command and arguments for the CodeGraph MCP server.
+        
+        Returns a tuple of (command, args), or None if CodeGraph is not available.
+        Only an installed binary is registered. Locations checked in order:
+        1. PATH lookup via shutil.which('codegraph')
+        2. User local bundle in ~/.codegraph/bin/codegraph[.exe]
+        """
+        # 1. PATH lookup
+        try:
+            which_bin = shutil.which("codegraph")
+            if which_bin:
+                return (which_bin, ["serve", "--mcp"])
+        except Exception:
+            pass
+
+        # 2. Standalone install directory (~/.codegraph/bin)
+        bin_name = "codegraph.exe" if sys.platform == "win32" else "codegraph"
+        custom_bin = Path.home() / ".codegraph" / "bin" / bin_name
+        try:
+            if custom_bin.exists():
+                return (str(custom_bin), ["serve", "--mcp"])
+        except (OSError, PermissionError):
+            pass
+
+        return None
+
+    @property
+    def codegraph_available(self) -> bool:
+        """Check if a CodeGraph binary is installed."""
+        return self._resolve_codegraph_command() is not None
+
+    def get_codegraph_mcp_config(self, ide: str) -> Optional[Dict[str, Any]]:
+        """Get CodeGraph stdio MCP configuration schema for a specific IDE.
+        
+        Returns None if CodeGraph is not installed or available on this system.
+        """
+        cg_resolved = self._resolve_codegraph_command()
+        if not cg_resolved:
+            return None
+
+        cmd, args = cg_resolved
+
+        if ide == "vscode":
+            # VS Code Copilot mcp.json format: key is 'servers', type is 'stdio'
+            return {
+                "servers": {
+                    "codegraph": {
+                        "type": "stdio",
+                        "command": cmd,
+                        "args": args,
+                    }
+                }
+            }
+        elif ide == "zed":
+            # Zed settings.json format: key is 'context_servers', nested command object
+            return {
+                "context_servers": {
+                    "codegraph": {
+                        "command": {
+                            "path": cmd,
+                            "args": args,
+                        }
+                    }
+                }
+            }
+        else:
+            # Cursor, Claude Desktop, Windsurf, Antigravity, Cline, Roo: key is 'mcpServers', flat stdio
+            return {
+                "mcpServers": {
+                    "codegraph": {
+                        "command": cmd,
+                        "args": args,
+                    }
+                }
+            }
+
     def get_mcp_config(self, ide: str) -> Dict[str, Any]:
         """Get exact stdio MCP configuration schema for a specific IDE.
         
@@ -504,6 +582,7 @@ You are paired with a learner who builds with AI and must be able to defend thei
 6. **One concept per question**: never ask compound or multi-part questions during review or interview.
 7. **Ground truth in code**: external claims (e.g. third-party SLAs) are general knowledge, not from this repo, and must never drive scores.
 8. **Authoritative Guide**: read MCP resource `learnloop://instructions/current` or call `explore_project(action="guidance")`.
+9. **Code lookup**: if a `codegraph_explore` tool is available, call it before grep or reading files to find or understand code; fall back to normal tools if it reports the project is not indexed.
 """
 
     HOST_CAPABILITY_SUPPORT: dict[str, dict[str, str]] = {
@@ -1011,6 +1090,22 @@ alwaysApply: true
         
         config[root_key].update(mcp_config[root_key])
         
+        # Dual MCP: Co-register CodeGraph if available
+        cg_config = self.get_codegraph_mcp_config(ide)
+        if cg_config:
+            cg_root_key = list(cg_config.keys())[0]
+            if cg_root_key not in config or not isinstance(config[cg_root_key], dict):
+                config[cg_root_key] = {}
+            if "codegraph" in config[cg_root_key]:
+                # Never overwrite a user's own CodeGraph entry, and never claim ownership of it.
+                self._log(f"  ℹ️  CodeGraph MCP already configured, leaving as is: {config_path}")
+            else:
+                config[cg_root_key].update(cg_config[cg_root_key])
+                self._record_codegraph_registration(config_path)
+                self._log(f"  ✅ CodeGraph MCP co-registered: {config_path}")
+        else:
+            self._log("  ℹ️  CodeGraph not installed — skipping co-registration")
+        
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
         return True
@@ -1020,8 +1115,49 @@ alwaysApply: true
         return self._write_rule_file(config_path, self.generate_rules_content("generic"), force)
 
     @staticmethod
+    def _codegraph_manifest_path() -> Path:
+        """Manifest of config files where LearnLoop itself added the 'codegraph' MCP entry."""
+        return Path.home() / ".learnloop" / "codegraph_registered.json"
+
+    @staticmethod
+    def _manifest_key(config_path: Path) -> str:
+        return os.path.normcase(str(config_path))
+
+    @classmethod
+    def _read_codegraph_manifest(cls) -> List[str]:
+        try:
+            data = json.loads(cls._codegraph_manifest_path().read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return [str(x) for x in data]
+        except (OSError, ValueError):
+            pass
+        return []
+
+    @classmethod
+    def _write_codegraph_manifest(cls, entries: List[str]) -> None:
+        path = cls._codegraph_manifest_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(sorted(set(entries)), indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+    @classmethod
+    def _record_codegraph_registration(cls, config_path: Path) -> None:
+        cls._write_codegraph_manifest(cls._read_codegraph_manifest() + [cls._manifest_key(config_path)])
+
+    @classmethod
+    def _owns_codegraph_entry(cls, config_path: Path) -> bool:
+        return cls._manifest_key(config_path) in cls._read_codegraph_manifest()
+
+    @classmethod
+    def _release_codegraph_registration(cls, config_path: Path) -> None:
+        key = cls._manifest_key(config_path)
+        cls._write_codegraph_manifest([e for e in cls._read_codegraph_manifest() if e != key])
+
+    @staticmethod
     def _uninstall_from_json(config_path: Path) -> bool:
-        """Remove 'learnloop' server entry from a JSON config file without touching any other servers."""
+        """Remove the 'learnloop' server entry (and 'codegraph' only if LearnLoop added it) from a JSON config file."""
         try:
             if not config_path.exists():
                 return False
@@ -1031,12 +1167,21 @@ alwaysApply: true
             content = config_path.read_text(encoding="utf-8")
             data = json.loads(content)
             modified = False
+            owns_codegraph = LearnLoopIntegrator._owns_codegraph_entry(config_path)
+            removed_codegraph = False
 
             for key in ("mcpServers", "servers", "context_servers"):
                 if key in data and isinstance(data[key], dict):
                     if "learnloop" in data[key]:
                         del data[key]["learnloop"]
                         modified = True
+                    if owns_codegraph and "codegraph" in data[key]:
+                        del data[key]["codegraph"]
+                        modified = True
+                        removed_codegraph = True
+
+            if owns_codegraph and removed_codegraph:
+                LearnLoopIntegrator._release_codegraph_registration(config_path)
 
             if modified:
                 config_path.write_text(json.dumps(data, indent=2), encoding="utf-8")

@@ -109,7 +109,7 @@ def test_upgrade_from_015_to_016(tmp_path: Path):
     migrate(conn, db_file)
 
     # 3. Assert version and columns
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
     cols_v16 = {r[1] for r in conn.execute("PRAGMA table_info(explain_attempts)").fetchall()}
     assert "key_points_json" in cols_v16
 
@@ -213,7 +213,7 @@ try:
     conn = connect(db_path)
     v = conn.execute("PRAGMA user_version").fetchone()[0]
     conn.close()
-    if v != 16:
+    if v != 17:
         sys.exit(2)
     sys.exit(0)
 except Exception as e:
@@ -230,7 +230,7 @@ except Exception as e:
     assert p2.returncode == 0, f"Process 2 failed with code {p2.returncode}: {err2.decode()}"
 
     final_conn = sqlite3.connect(db_file)
-    assert final_conn.execute("PRAGMA user_version").fetchone()[0] == 16
+    assert final_conn.execute("PRAGMA user_version").fetchone()[0] == 17
     final_conn.close()
 
 
@@ -258,11 +258,11 @@ def test_cmd_doctor_schema_detection(tmp_path: Path, monkeypatch, capsys):
         assert "Schema:      v15" in out
         assert "'explain_attempts' table is missing 'key_points_json' column" in out
 
-        # Now upgrade DB to v16
+        # Now upgrade DB to latest (v17)
         conn = connect(db_file)
         conn.close()
 
-        ret_v16 = cmd_doctor(repo=tmp_path)
-        out_v16 = capsys.readouterr().out
-        assert "Schema:      v16" in out_v16
-        assert "100% Local SQLite database healthy" in out_v16
+        ret_latest = cmd_doctor(repo=tmp_path)
+        out_latest = capsys.readouterr().out
+        assert "Schema:      v17" in out_latest
+        assert "100% Local SQLite database healthy" in out_latest

@@ -158,6 +158,35 @@ if [ "$PROFILE_UPDATED" = false ]; then
   echo "export PATH=\"\$PATH:$BIN_DIR\"" >> "$HOME/.profile"
 fi
 
+# CodeGraph AST Intelligence Engine (optional companion)
+echo ""
+echo -e "\033[90m  ----------------------------------------------------------------\033[0m"
+echo -e "\033[1;36m   OPTIONAL: CodeGraph AST Code Intelligence (codegraph.dev)\033[0m"
+echo -e "\033[90m   Pre-indexes your repo for AI agents: symbols, callers, traces\033[0m"
+echo -e "\033[90m  ----------------------------------------------------------------\033[0m"
+CG_INSTALLED=false
+if command -v codegraph >/dev/null 2>&1; then
+  echo -e "\033[32m  [OK] CodeGraph CLI already installed.\033[0m"
+  CG_INSTALLED=true
+else
+  printf "  Install CodeGraph for AST code intelligence? (Y/n): "
+  read -r INSTALL_CG
+  if [ "$INSTALL_CG" != "n" ] && [ "$INSTALL_CG" != "N" ]; then
+    echo -e "\033[36m  Installing CodeGraph standalone binary...\033[0m"
+    if curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh 2>/dev/null; then
+      export PATH="$HOME/.codegraph/bin:$PATH"
+      if command -v codegraph >/dev/null 2>&1; then
+        echo -e "\033[32m  [OK] CodeGraph installed successfully.\033[0m"
+        CG_INSTALLED=true
+      fi
+    else
+      echo -e "\033[33m  [SKIP] CodeGraph installation failed (non-blocking).\033[0m"
+    fi
+  else
+    echo -e "\033[90m  [SKIP] CodeGraph skipped. Install later: curl -fsSL .../install.sh | sh\033[0m"
+  fi
+fi
+
 echo -e "\033[36m[3/3] Verifying installation & local database...\033[0m"
 DOCTOR_OUT="$("$EXE_PATH" doctor 2>&1)" || true
 if echo "$DOCTOR_OUT" | grep -q "ok"; then
@@ -173,6 +202,11 @@ echo -e "\033[32m  +------------------------------------------------------------
 echo -e "\033[1;37m  * Executable:      $EXE_PATH\033[0m"
 echo -e "\033[1;37m  * User PATH:       ~/.learnloop/bin permanently added\033[0m"
 echo -e "\033[1;37m  * Architecture:    100% Local SQLite - Zero telemetry sent\033[0m"
+if [ "$CG_INSTALLED" = true ]; then
+  echo -e "\033[36m  * CodeGraph:       Installed (AST intelligence active)\033[0m"
+else
+  echo -e "\033[90m  * CodeGraph:       Not installed (optional)\033[0m"
+fi
 if [ ${#DETECTED_EDITORS[@]} -gt 0 ]; then
   echo -e "\033[36m  * Detected IDEs:   $EDITORS_STR (MCP ready)\033[0m"
 fi
