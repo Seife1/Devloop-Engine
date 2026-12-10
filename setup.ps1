@@ -60,7 +60,7 @@ if ($localDist -and (Test-Path $localDist)) {
 } else {
     Write-Host "[1/3] Standalone binary & environment check (Windows $arch)..." -ForegroundColor Cyan
     $assetName = "learnloop-windows-x64.exe"
-    $releaseBase = if ($env:LEARNLOOP_RELEASE_BASE) { $env:LEARNLOOP_RELEASE_BASE } else { "https://github.com/Seife1/Devloop-Engine/releases/latest/download" }
+    $releaseBase = if ($env:LEARNLOOP_RELEASE_BASE) { $env:LEARNLOOP_RELEASE_BASE } else { "https://learnloop.seife.workers.dev/dl" }
     $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("learnloop-" + [Guid]::NewGuid().ToString("N"))
     $fallbackReason = $null
     try {

@@ -1,7 +1,13 @@
 {
   "name": "learnloop",
+  "main": "./worker/index.js",
   "compatibility_date": "2026-11-02",
   "assets": {
-    "directory": "./out"
-  }
+    "directory": "./out",
+    "binding": "ASSETS"
+  },
+  // Release binaries (too big for static assets). Create once: npx wrangler r2 bucket create learnloop-releases
+  "r2_buckets": [
+    { "binding": "RELEASES", "bucket_name": "learnloop-releases" }
+  ]
 }

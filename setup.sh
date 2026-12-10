@@ -69,7 +69,7 @@ esac
 FALLBACK_REASON=""
 download_verified_binary() {
   local asset="$1" dest="$2"
-  local base="${LEARNLOOP_RELEASE_BASE:-https://github.com/Seife1/Devloop-Engine/releases/latest/download}"
+  local base="${LEARNLOOP_RELEASE_BASE:-https://learnloop.seife.workers.dev/dl}"
   local tmp
   tmp="$(mktemp -d 2>/dev/null)" || { FALLBACK_REASON="could not create a temporary directory"; return 1; }
 
