@@ -5,6 +5,7 @@ Makes LearnLoop tools available in ANY IDE/terminal without manual file copying.
 """
 
 import os
+import re
 import sys
 
 if sys.platform == "win32":
@@ -1131,11 +1132,54 @@ alwaysApply: true
             )
         return success
 
+    RULES_HEADING = "## LearnLoop (learning companion)"
+    # Heading, intro lines, then the contiguous numbered rule list: exactly the block we generate.
+    _RULES_BLOCK_RE = re.compile(
+        r"^## LearnLoop \(learning companion\)[ \t]*\r?\n(?:(?!\d+\. ).*\r?\n)*?(?:\d+\. .*(?:\r?\n|\Z))+",
+        re.MULTILINE,
+    )
+
+    @classmethod
+    def refresh_rules_text(cls, current: str, new_rules: str) -> Optional[str]:
+        """Return `current` with LearnLoop's own rules block swapped for `new_rules`.
+
+        Only the generated block (heading + intro + numbered list) is replaced; anything the user
+        wrote around it is preserved. Returns None when no LearnLoop block is recognisable.
+        """
+        m = cls._RULES_BLOCK_RE.search(current)
+        if not m:
+            return None
+        eol = "\r\n" if "\r\n" in current else "\n"
+        replacement = new_rules.strip().replace("\n", eol)
+        if m.group(0).endswith("\n"):
+            replacement += eol
+        return current[: m.start()] + replacement + current[m.end():]
+
+    def rules_status(self, ide: str) -> str:
+        """'missing' | 'outdated' | 'current' for the first rules file mentioning LearnLoop."""
+        path = self.rules_installed(ide)
+        if path is None:
+            return "missing"
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return "missing"
+        refreshed = self.refresh_rules_text(text, self.CANONICAL_RULES)
+        if refreshed is None or refreshed == text:
+            return "current"
+        return "outdated"
+
     def _write_rule_file(self, path: Path, content: str, force: bool) -> bool:
         if path.exists() and not force:
             try:
                 current = path.read_text(encoding="utf-8")
                 if "LearnLoop" in current:
+                    refreshed = self.refresh_rules_text(current, content)
+                    if refreshed is not None and refreshed != current:
+                        path.write_text(refreshed, encoding="utf-8")
+                        self._log(f"  ✅ Updated LearnLoop rules to the current version: {path}")
+                        self._notice(f"Updated LearnLoop agent rules in {path}")
+                        return True
                     self._log(f"  ⚠️  LearnLoop already integrated: {path}")
                     return True
                 path.write_text(current + "\n\n" + content, encoding="utf-8")

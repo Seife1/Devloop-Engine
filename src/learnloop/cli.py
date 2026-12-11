@@ -1080,7 +1080,12 @@ def cmd_doctor(repo: Path | None = None, ide: str | None = None) -> int:
                 sys.stdout.write(f"      Validation:  Root key, stdio schema, command path, and zero-URL invariant verified\n")
                 sys.stdout.write(f"      {c_green}[OK]{c_reset} {target_ide.upper()} MCP configuration verified\n")
                 rules_file = integrator.rules_installed(target_ide)
-                if rules_file:
+                if rules_file and integrator.rules_status(target_ide) == "outdated":
+                    sys.stdout.write(
+                        f"      {c_yellow}[!] Agent rules are out of date:{c_reset} {rules_file}\n"
+                        f"      Fix: learnloop init --ide {target_ide}  (updates only LearnLoop's own block)\n\n"
+                    )
+                elif rules_file:
                     sys.stdout.write(f"      {c_green}[OK]{c_reset} Agent rules installed: {rules_file}\n\n")
                 elif integrator.rules_locations(target_ide):
                     sys.stdout.write(
