@@ -34,6 +34,16 @@ from learnloop.services.briefing_service import format_briefing_markdown, get_se
 from learnloop.daemon import stop_daemon
 
 
+def _wait_for(predicate, timeout: float = 20.0, interval: float = 0.05) -> bool:
+    """Poll instead of sleeping: the post-commit hook runs detached, so its timing varies with load."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(interval)
+    return predicate()
+
+
 def test_format_and_write_briefing_markdown(tmp_path: Path):
     repo = tmp_path / "test_repo"
     repo.mkdir()
@@ -316,12 +326,24 @@ def test_exit_test_proving_background_process_did_work(tmp_path: Path):
     subprocess.run(["git", "add", "calc.py"], cwd=repo, check=True)
     commit_res = subprocess.run(["git", "commit", "-m", "feat: add calculator function"], cwd=repo, check=True, env=env)
 
-    # 4. Wait 2 seconds for detached background process to complete
-    time.sleep(2.0)
-
-    # 5. BEFORE running briefing: ASSERT queue file is gone, commit exists in SQLite, BRIEFING.md exists!
+    # 4. Wait (polling, not a fixed sleep) for the detached hook + queue processor to finish
     ws_dir = get_workspace_storage_dir(repo)
     q_dir = ws_dir / "queue"
+
+    def _background_done() -> bool:
+        if not db_path.exists() or not (ws_dir / "BRIEFING.md").exists():
+            return False
+        if q_dir.exists() and list(q_dir.glob("*.json")):
+            return False
+        c = connect(db_path)
+        try:
+            return c.execute("SELECT COUNT(*) FROM commits").fetchone()[0] == 1
+        finally:
+            c.close()
+
+    _wait_for(_background_done)
+
+    # 5. BEFORE running briefing: ASSERT queue file is gone, commit exists in SQLite, BRIEFING.md exists!
     remaining_queue_files = list(q_dir.glob("*.json")) if q_dir.exists() else []
     assert len(remaining_queue_files) == 0, f"Expected queue to be empty, found: {remaining_queue_files}"
 
@@ -371,10 +393,11 @@ def test_fallback_when_background_spawn_disabled(tmp_path: Path):
     subprocess.run(["git", "add", "calc.py"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-m", "feat: add subtraction"], cwd=repo, check=True, env=env)
 
-    # Wait 0.5s: queue file MUST STILL EXIST because spawn was disabled!
-    time.sleep(0.5)
+    # The hook is detached, so wait for the queue entry to appear; then it MUST STAY because spawn was disabled.
     ws_dir = get_workspace_storage_dir(repo)
     q_dir = ws_dir / "queue"
+    assert _wait_for(lambda: len(list(q_dir.glob("*.json"))) == 1), "hook never wrote the queue entry"
+    time.sleep(1.0)  # grace period in which a (disabled) background processor would have consumed it
     queue_files = list(q_dir.glob("*.json"))
     assert len(queue_files) == 1, "Queue file should still exist when background spawn is disabled"
 
