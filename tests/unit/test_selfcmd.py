@@ -80,3 +80,20 @@ def test_no_module_hand_builds_a_dash_m_learnloop_command():
         if "dashboard" not in p.parts and p.name != "selfcmd.py" and pattern.search(p.read_text(encoding="utf-8"))
     ]
     assert offenders == [], f"use learnloop.selfcmd instead of hand-building -m learnloop in: {offenders}"
+
+
+def test_background_spawns_use_hidden_console_not_detached_process():
+    """DETACHED_PROCESS makes every child `git` call open a visible console window on Windows."""
+    import re
+    from pathlib import Path
+
+    from learnloop import selfcmd
+
+    src = Path(selfcmd.__file__).parent
+    for py in src.rglob("*.py"):
+        assert "DETACHED_PROCESS" not in py.read_text(encoding="utf-8"), py
+    if sys.platform == "win32":
+        assert selfcmd.no_window_flags() == selfcmd.CREATE_NO_WINDOW
+        assert selfcmd.no_window_flags(new_group=True) & selfcmd.CREATE_NEW_PROCESS_GROUP
+    else:
+        assert selfcmd.no_window_flags() == 0

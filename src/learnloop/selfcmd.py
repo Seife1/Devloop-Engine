@@ -27,3 +27,16 @@ def http_server_command(host: str, port: int) -> list[str]:
     if is_frozen():
         return [sys.executable, "http", "--host", host, "--port", str(port)]
     return [sys.executable, "-m", "learnloop.http_server", "--host", host, "--port", str(port)]
+
+
+# Windows only: run children with a hidden console. a detached (console-less) process makes every
+# console child of the detached process (e.g. each `git` call) open its own visible window.
+CREATE_NO_WINDOW = 0x08000000
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+
+
+def no_window_flags(new_group: bool = False) -> int:
+    """`creationflags` that keep child processes from popping up console windows (0 off Windows)."""
+    if sys.platform != "win32":
+        return 0
+    return CREATE_NO_WINDOW | (CREATE_NEW_PROCESS_GROUP if new_group else 0)

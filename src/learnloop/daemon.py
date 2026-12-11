@@ -22,6 +22,12 @@ DEFAULT_PORT = 8765
 DEFAULT_HOST = "127.0.0.1"
 
 
+def _no_window() -> int:
+    from learnloop.selfcmd import no_window_flags
+
+    return no_window_flags()
+
+
 def get_learnloop_home() -> Path:
     """Return user's ~/.learnloop directory."""
     p = Path.home() / ".learnloop"
@@ -157,6 +163,7 @@ def stop_daemon() -> bool:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     check=False,
+                    creationflags=_no_window(),
                 )
             else:
                 import signal
@@ -193,7 +200,7 @@ def ensure_daemon(
         }
 
     # Prepare command to launch daemon in background
-    from learnloop.selfcmd import http_server_command
+    from learnloop.selfcmd import http_server_command, no_window_flags
 
     cmd = http_server_command(host, port)
 
@@ -204,9 +211,7 @@ def ensure_daemon(
     }
 
     if sys.platform == "win32":
-        DETACHED_PROCESS = 0x00000008
-        CREATE_NEW_PROCESS_GROUP = 0x00000200
-        kwargs["creationflags"] = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        kwargs["creationflags"] = no_window_flags(new_group=True)
     else:
         kwargs["start_new_session"] = True
 
@@ -357,6 +362,7 @@ def probe_stdio_mcp(timeout: float = 5.0) -> dict[str, Any]:
             stderr=subprocess.DEVNULL,
             text=True,
             encoding="utf-8",
+            creationflags=_no_window(),
         )
 
         init_req = {

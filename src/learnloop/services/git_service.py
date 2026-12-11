@@ -13,6 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from learnloop.selfcmd import no_window_flags
 
 from learnloop.capture.queue import write_queue_entry
 from learnloop.domain import clock
@@ -281,6 +282,7 @@ class GitIntegrationService:
                 text=True,
                 check=True,
                 timeout=5,
+                creationflags=no_window_flags(),
             )
             sha = sha_result.stdout.strip()
 
@@ -291,6 +293,7 @@ class GitIntegrationService:
                 text=True,
                 check=True,
                 timeout=5,
+                creationflags=no_window_flags(),
             )
             message = msg_result.stdout.strip()
 
@@ -301,6 +304,7 @@ class GitIntegrationService:
                 text=True,
                 check=True,
                 timeout=5,
+                creationflags=no_window_flags(),
             )
             committed_at = clock.iso(clock.parse(time_result.stdout.strip()))
 
@@ -311,6 +315,7 @@ class GitIntegrationService:
                 text=True,
                 check=True,
                 timeout=5,
+                creationflags=no_window_flags(),
             )
             files = [f for f in files_result.stdout.splitlines() if f.strip()]
 
@@ -351,6 +356,7 @@ class GitIntegrationService:
                 text=True,
                 check=True,
                 timeout=5,
+                creationflags=no_window_flags(),
             )
             return Path(result.stdout.strip())
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):

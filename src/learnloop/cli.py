@@ -63,9 +63,16 @@ def _hook_text(executable: str | None = None) -> str:
     return HOOK_TEMPLATE_PYTHON.format(python=exe)
 
 
+def _no_window_flags() -> int:
+    from learnloop.selfcmd import no_window_flags
+
+    return no_window_flags()
+
+
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, timeout=10
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, timeout=10,
+        creationflags=_no_window_flags(),
     ).stdout
 
 
@@ -234,9 +241,9 @@ def spawn_queue_processor(repo: Path) -> None:
             "stderr": subprocess.DEVNULL,
         }
         if sys.platform == "win32":
-            DETACHED_PROCESS = 0x00000008
-            CREATE_NEW_PROCESS_GROUP = 0x00000200
-            kwargs["creationflags"] = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            from learnloop.selfcmd import no_window_flags
+
+            kwargs["creationflags"] = no_window_flags(new_group=True)
         else:
             kwargs["start_new_session"] = True
 

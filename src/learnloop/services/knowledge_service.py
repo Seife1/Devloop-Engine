@@ -14,6 +14,7 @@ from typing import Any
 from learnloop.capture.redaction import redact
 from learnloop.domain import clock
 from learnloop.domain.depth import start_depth
+from learnloop.selfcmd import no_window_flags
 from learnloop.domain.errors import NotFoundError, ValidationError
 from learnloop.domain.path_utils import normalise_path
 from learnloop.domain.staleness import compute_item_staleness
@@ -80,6 +81,7 @@ def sync_project_files(conn: sqlite3.Connection, project_id: str) -> set[str]:
                 text=True,
                 check=False,
                 timeout=5,
+                creationflags=no_window_flags(),
             )
             if res.returncode == 0:
                 raw_tracked = [f.strip() for f in res.stdout.splitlines() if f.strip()]
@@ -92,6 +94,7 @@ def sync_project_files(conn: sqlite3.Connection, project_id: str) -> set[str]:
                 text=True,
                 check=False,
                 timeout=5,
+                creationflags=no_window_flags(),
             )
             if sha_res.returncode == 0 and sha_res.stdout.strip():
                 head_sha = sha_res.stdout.strip()
@@ -101,6 +104,7 @@ def sync_project_files(conn: sqlite3.Connection, project_id: str) -> set[str]:
                     text=True,
                     check=False,
                     timeout=5,
+                    creationflags=no_window_flags(),
                 )
                 if time_res.returncode == 0 and time_res.stdout.strip():
                     try:
