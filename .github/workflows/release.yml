@@ -91,6 +91,9 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -113,6 +116,44 @@ jobs:
           sha256sum * > checksums.txt
           echo "=== SHA256 Checksums ==="
           cat checksums.txt
+
+      # --- Free hosting on the website (R2). Runs only when the Cloudflare secrets exist, so the
+      # --- workflow still passes for forks and before the secrets are added.
+      - name: Merge checksums with what is already published
+        if: ${{ env.CLOUDFLARE_API_TOKEN != '' }}
+        run: |
+          mkdir -p release
+          cp dist/learnloop-* release/
+          curl -fsSL "https://learnloop.seife.workers.dev/dl/checksums.txt" -o release/old_checksums.txt || : > release/old_checksums.txt
+          python3 - <<'PY'
+          import hashlib, importlib.util, pathlib
+          spec = importlib.util.spec_from_file_location("rl", "scripts/release_local.py")
+          rl = importlib.util.module_from_spec(spec); spec.loader.exec_module(rl)
+          rel = pathlib.Path("release")
+          text = (rel / "old_checksums.txt").read_text()
+          for f in sorted(rel.glob("learnloop-*")):
+              text = rl.merge_checksums(text, f.name, rl.sha256(f))
+          (rel / "checksums.txt").write_text(text)
+          (rel / "old_checksums.txt").unlink()
+          print(text)
+          PY
+
+      - name: Upload binaries, then checksums, to R2
+        if: ${{ env.CLOUDFLARE_API_TOKEN != '' }}
+        working-directory: website
+        run: |
+          for f in ../release/learnloop-*; do
+            npx --yes wrangler r2 object put "learnloop-releases/$(basename "$f")" --file "$f" --remote
+          done
+          npx --yes wrangler r2 object put learnloop-releases/checksums.txt --file ../release/checksums.txt --remote
+
+      - name: Build and deploy website
+        if: ${{ env.CLOUDFLARE_API_TOKEN != '' }}
+        working-directory: website
+        run: |
+          npm ci
+          npm run build
+          npx wrangler deploy
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

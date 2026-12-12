@@ -157,3 +157,22 @@ We enforce the [Conventional Commits](https://www.conventionalcommits.org/) spec
 
 ## Questions & Discussions
 Have questions or ideas? Open an issue or join the discussion in the GitHub repository. We look forward to building with you!
+
+## Releasing
+
+Binaries and the website are hosted free on Cloudflare (R2 + Workers), so releasing does not need GitHub Actions.
+
+**Local, one command** (works today):
+
+```
+python scripts/publish.py --dry-run   # see the plan
+python scripts/publish.py             # test -> build -> upload to R2 -> build + deploy site -> verify live hashes
+```
+
+Auth: run `npx wrangler login` once, or set `CLOUDFLARE_API_TOKEN` (permissions: Workers Scripts Edit, Workers R2 Storage Edit).
+Each OS builds its own binary: run `python scripts/release_local.py` on a Mac/Linux machine and upload its asset; checksums.txt merges platforms.
+
+**CI (when GitHub Actions is available):** pushing a `v*` tag runs `.github/workflows/release.yml`, which builds all four binaries and, if the repo secrets
+`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set, uploads them to R2 and deploys the website. Without the secrets it only publishes the GitHub release.
+
+**Website only:** connect the repo in Cloudflare (Workers & Pages > learnloop > Settings > Builds, root `website`, build `npm run build`, deploy `npx wrangler deploy`) to redeploy on every push without GitHub Actions.
