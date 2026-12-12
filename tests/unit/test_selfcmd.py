@@ -97,3 +97,11 @@ def test_background_spawns_use_hidden_console_not_detached_process():
         assert selfcmd.no_window_flags(new_group=True) & selfcmd.CREATE_NEW_PROCESS_GROUP
     else:
         assert selfcmd.no_window_flags() == 0
+
+
+def test_detached_children_of_a_frozen_build_are_independent_instances():
+    with patch.object(selfcmd, "is_frozen", return_value=True):
+        env = selfcmd.detached_env()
+    assert env is not None and env["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+    with patch.object(selfcmd, "is_frozen", return_value=False):
+        assert selfcmd.detached_env() is None

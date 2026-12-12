@@ -8,6 +8,7 @@ worker, the background daemon, the doctor's MCP probe) must go through here.
 
 from __future__ import annotations
 
+import os
 import sys
 
 
@@ -40,3 +41,16 @@ def no_window_flags(new_group: bool = False) -> int:
     if sys.platform != "win32":
         return 0
     return CREATE_NO_WINDOW | (CREATE_NEW_PROCESS_GROUP if new_group else 0)
+
+
+def detached_env() -> dict[str, str] | None:
+    """Environment for a child that must OUTLIVE this process (daemon, hook queue worker).
+
+    A frozen one-file build unpacks to a temp dir that the parent deletes on exit. Since PyInstaller 6.9 a
+    child started via sys.executable re-uses that dir unless told it is an independent instance, which makes
+    the parent's cleanup fail ("Failed to remove temporary directory") and can break the child.
+    Returns None (inherit as-is) when not frozen.
+    """
+    if not is_frozen():
+        return None
+    return {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}

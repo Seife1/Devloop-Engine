@@ -247,6 +247,11 @@ def spawn_queue_processor(repo: Path) -> None:
         else:
             kwargs["start_new_session"] = True
 
+        from learnloop.selfcmd import detached_env
+
+        env = detached_env()
+        if env is not None:
+            kwargs["env"] = env
         subprocess.Popen(cmd, **kwargs)
     except Exception as exc:
         # Hook must never fail or block git commit; log to ~/.learnloop/logs/capture.log
@@ -1153,7 +1158,7 @@ def cmd_doctor(repo: Path | None = None, ide: str | None = None) -> int:
     sys.stdout.write(f"  {c_green}+-------------------------------------------------------------+{c_reset}\n")
     sys.stdout.write(f"  {c_green}|               AI TRUST & VERIFICATION EVIDENCE              |{c_reset}\n")
     sys.stdout.write(f"  {c_green}+-------------------------------------------------------------+{c_reset}\n")
-    sys.stdout.write(f"  * 100% Local Storage:  Zero telemetry, cloud metrics, or tracking\n")
+    sys.stdout.write(f"  * 100% Local Storage:  No usage data, cloud metrics, or tracking\n")
     sys.stdout.write(f"  * Proof-of-Outcome:    AI cannot claim progress without verified Git commit SHAs\n")
     sys.stdout.write(f"  * Ghost Mode:          Zero repo pollution; isolated in ~/.learnloop/\n")
     sys.stdout.write(f"  {c_green}+-------------------------------------------------------------+{c_reset}\n\n")
@@ -1340,7 +1345,7 @@ def _format_help(use_color: bool = True) -> str:
     return (
         f"\n"
         f"  {c_title}◈ LEARNLOOP{c_reset} - Local-First AI Learning Companion\n"
-        f"  {c_dim}Zero Telemetry • 100% Local SQLite • Ghost Mode{c_reset}\n\n"
+        f"  {c_dim}No usage data sent • 100% Local SQLite • Ghost Mode{c_reset}\n\n"
         f"{c_bold}USAGE:{c_reset}\n"
         f"  learnloop [COMMAND] [OPTIONS]\n"
         f"  learnloop                       Launch setup wizard (interactive) or run MCP server (stdio)\n\n"

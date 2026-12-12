@@ -14,7 +14,7 @@ $psVer = "$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)"
 Write-Host ""
 Write-Host "  ================================================================" -ForegroundColor Cyan
 Write-Host "        LEARNLOOP - AI LEARNING COMPANION  [GHOST MODE]          " -ForegroundColor White
-Write-Host "             Zero Telemetry  *  100% Local-First                 " -ForegroundColor DarkGray
+Write-Host "             No Usage Data Sent  *  100% Local-First                 " -ForegroundColor DarkGray
 Write-Host "  ================================================================" -ForegroundColor Cyan
 Write-Host "  Platform: Windows $arch (PowerShell $psVer)" -ForegroundColor DarkGray
 Write-Host ""
@@ -254,7 +254,7 @@ Write-Host "  |                 INSTALLATION COMPLETE                       |" -
 Write-Host "  +-------------------------------------------------------------+" -ForegroundColor Green
 Write-Host "  * Executable:      $exePath" -ForegroundColor White
 Write-Host "  * User PATH:       ~/.learnloop/bin permanently added" -ForegroundColor White
-Write-Host "  * Architecture:    100% Local SQLite - Zero telemetry sent" -ForegroundColor White
+Write-Host "  * Architecture:    100% Local SQLite - No usage data sent" -ForegroundColor White
 if ($cgInstalled) {
     Write-Host "  * CodeGraph:       Installed - run `codegraph init` in each project to index it" -ForegroundColor Cyan
 } else {

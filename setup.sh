@@ -11,7 +11,7 @@ ARCH="$(uname -m)"
 
 echo ""
 echo -e "\033[1;36m  ◈ LEARNLOOP ◉ GHOST MODE ◈ 100% LOCAL-FIRST\033[0m"
-echo -e "\033[90m    AI Learning Companion • Zero Telemetry • Local SQLite\033[0m"
+echo -e "\033[90m    AI Learning Companion • No usage data sent • Local SQLite\033[0m"
 echo -e "\033[90m    System: $OS ($ARCH)\033[0m"
 echo ""
 
@@ -256,7 +256,7 @@ echo -e "\033[32m  |                 INSTALLATION COMPLETE                      
 echo -e "\033[32m  +-------------------------------------------------------------+\033[0m"
 echo -e "\033[1;37m  * Executable:      $EXE_PATH\033[0m"
 echo -e "\033[1;37m  * User PATH:       ~/.learnloop/bin permanently added\033[0m"
-echo -e "\033[1;37m  * Architecture:    100% Local SQLite - Zero telemetry sent\033[0m"
+echo -e "\033[1;37m  * Architecture:    100% Local SQLite - No usage data sent\033[0m"
 if [ "$CG_INSTALLED" = true ]; then
   echo -e "\033[36m  * CodeGraph:       Installed - run `codegraph init` in each project to index it\033[0m"
 else

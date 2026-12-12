@@ -215,6 +215,12 @@ def ensure_daemon(
     else:
         kwargs["start_new_session"] = True
 
+    from learnloop.selfcmd import detached_env
+
+    env = detached_env()
+    if env is not None:
+        kwargs["env"] = env
+
     proc = None
     try:
         proc = subprocess.Popen(cmd, **kwargs)
